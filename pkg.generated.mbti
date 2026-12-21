@@ -17,6 +17,24 @@ pub(all) enum Action {
   Delete
 }
 
+#derive(Eq, @debug.Debug)
+pub(all) enum Value {
+  Null
+  BoolVal(Bool)
+  IntVal(Int64)
+  StrVal(String)
+  ArrVal(Array[Value])
+  ObjVal(Map[String, Value])
+}
+pub fn Value::as_array(Self) -> Array[Self]?
+pub fn Value::as_bool(Self) -> Bool?
+pub fn Value::as_int(Self) -> Int64?
+pub fn Value::as_object(Self) -> Map[String, Self]?
+pub fn Value::as_string(Self) -> String?
+pub fn Value::field(Self, String) -> Self?
+pub fn Value::is_scalar(Self) -> Bool
+pub fn Value::kind(Self) -> String
+
 // Type aliases
 
 // Traits
