@@ -1,0 +1,5 @@
+// import {
+//   "Z3465785523/fieldtrail" @lib,
+// }
+
+pkgtype(kind: "executable")
