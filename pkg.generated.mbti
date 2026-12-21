@@ -8,6 +8,8 @@ import {
 // Values
 pub fn encode_json(Value) -> String
 
+pub fn parse_json(String) -> Result[Value, JsonError]
+
 // Errors
 
 // Types and methods
@@ -16,6 +18,12 @@ pub(all) enum Action {
   Create
   Update
   Delete
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct JsonError {
+  offset : Int32
+  message : String
 }
 
 #derive(Eq, @debug.Debug)
