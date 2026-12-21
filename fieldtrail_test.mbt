@@ -1,3 +1,6 @@
-// Blackbox tests run against the package's public API. Use `@fieldtrail` to import.
-// Prefer high-level behaviors over implementation details.
-// Run `moon test` to execute and `moon test --update` to refresh snapshots.
+///|
+test "three audit actions are available" {
+  assert_eq(@fieldtrail.Create, @fieldtrail.Create)
+  assert_eq(@fieldtrail.Update, @fieldtrail.Update)
+  assert_eq(@fieldtrail.Delete, @fieldtrail.Delete)
+}

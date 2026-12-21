@@ -1,0 +1,22 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "Z3465785523/fieldtrail"
+
+import {
+  "moonbitlang/core/debug",
+}
+
+// Values
+
+// Errors
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) enum Action {
+  Create
+  Update
+  Delete
+}
+
+// Type aliases
+
+// Traits
