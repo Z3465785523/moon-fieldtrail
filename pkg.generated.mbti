@@ -6,6 +6,7 @@ import {
 }
 
 // Values
+pub fn encode_json(Value) -> String
 
 // Errors
 
