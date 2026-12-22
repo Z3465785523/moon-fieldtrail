@@ -8,6 +8,8 @@ import {
 // Values
 pub fn append_path(String, String) -> String
 
+pub fn apply_policy(Array[FieldChange], Policy) -> Array[FieldChange]
+
 pub fn diff_values(Value, Value) -> Array[FieldChange]
 
 pub fn encode_json(Value) -> String
@@ -15,6 +17,8 @@ pub fn encode_json(Value) -> String
 pub fn escape_path_segment(String) -> String
 
 pub fn parse_json(String) -> Result[Value, JsonError]
+
+pub fn path_matches(String, String) -> Bool
 
 pub fn split_path(String) -> Array[String]?
 
@@ -42,6 +46,22 @@ pub fn FieldChange::path(Self) -> String
 pub(all) struct JsonError {
   offset : Int32
   message : String
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct Policy {
+  rules : Array[(String, PolicyRule)]
+}
+pub fn Policy::apply(Self, Array[FieldChange]) -> Array[FieldChange]
+pub fn Policy::decision_for(Self, String) -> PolicyRule
+pub fn Policy::new() -> Self
+pub fn Policy::with_rule(Self, String, PolicyRule) -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) enum PolicyRule {
+  Allow
+  Redact
+  Omit
 }
 
 #derive(Eq, @debug.Debug)
