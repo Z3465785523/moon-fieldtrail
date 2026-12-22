@@ -6,9 +6,17 @@ import {
 }
 
 // Values
+pub fn append_path(String, String) -> String
+
+pub fn diff_values(Value, Value) -> Array[FieldChange]
+
 pub fn encode_json(Value) -> String
 
+pub fn escape_path_segment(String) -> String
+
 pub fn parse_json(String) -> Result[Value, JsonError]
+
+pub fn split_path(String) -> Array[String]?
 
 // Errors
 
@@ -19,6 +27,16 @@ pub(all) enum Action {
   Update
   Delete
 }
+
+#derive(Eq, @debug.Debug)
+pub(all) enum FieldChange {
+  Added(String, Value)
+  Removed(String, Value)
+  Changed(String, Value, Value)
+  Redacted(String)
+}
+pub fn FieldChange::kind(Self) -> String
+pub fn FieldChange::path(Self) -> String
 
 #derive(Eq, @debug.Debug)
 pub(all) struct JsonError {
