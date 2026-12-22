@@ -1,5 +1,5 @@
 // Generated using `moon info`, DON'T EDIT IT
-package "Z3465785523/fieldtrail"
+package "Z3465785523/fieldtrail/src"
 
 import {
   "moonbitlang/core/debug",

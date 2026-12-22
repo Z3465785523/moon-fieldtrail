@@ -1,5 +1,5 @@
 import {
-  "Z3465785523/fieldtrail",
+  "Z3465785523/fieldtrail/src" @fieldtrail,
 }
 
 pkgtype(kind: "executable")

@@ -1,35 +1,26 @@
 # FieldTrail
 
-**A MoonBit-native, privacy-first field-level change audit library.**
+**MoonBit 原生、默认脱敏的字段级变更审计库。**
 
-FieldTrail compares the before/after snapshots of a business record, lets a
-policy decide which fields may keep values, redacts everything else by
-default, and writes a tamper-evident audit event with a SHA-256 hash chain.
+FieldTrail 比较业务记录修改前后的值，按策略决定哪些字段可以保留原值，未授权字段一律默认脱敏，最后生成带 SHA-256 哈希链的审计事件。
 
-> Status: early v0.1 development. The core library and an end-to-end demo are
-> runnable and tested. The larger audit toolkit (persistent storage, query
-> filters, replay, reports, more CLI commands) is planned work, not claimed as
-> complete below.
+> 当前状态：v0.1 早期开发阶段。核心库和端到端演示已经能运行并通过测试；“后续计划”中的持久化、查询、重放、报告等还不是已完成功能。
 
-## What works now
+## 现在能做什么
 
-- `Value`: Null, Bool, Int64, String, Array, Object; no floating point, so
-  amounts can be represented exactly as integer cents or decimal strings.
-- Strict JSON parser with character offsets for errors, plus deterministic
-  compact JSON encoding with escaped strings and sorted object keys.
-- Recursive object diff with stable dot paths, escaped `.`/`\` in names and
-  whole-value comparison for arrays.
-- Default-deny redaction policy with `Allow`, `Redact` and `Omit`, `*`/`**`
-  path matching and last-match-wins precedence.
-- Canonical audit event encoding and JSONL serialization with SHA-256 hashes.
-- In-memory append-only ledger: append, history lookup, head hash and
-  verification of sequence, previous-hash links and record hashes.
-- A runnable CLI demo showing an allowed change, redacted fields and detection
-  of a tampered event.
+- `Value`：统一表示 Null、Bool、Int64、String、Array、Object；不引入浮点数，金额可用整数“分”或十进制字符串精确保存。
+- 严格 JSON 解析：非法输入返回带字符偏移的错误，不崩溃；支持常见转义和 Unicode 代理对。
+- 确定性 JSON 编码：输出紧凑、字符串转义一致、对象键排序，相同内容得到相同文本。
+- 嵌套字段差异：递归比较对象，生成稳定的点路径；字段名里的 `.` 和 `\` 会被转义；数组按整体比较。
+- 默认脱敏策略：`Allow`、`Redact`、`Omit` 三种规则，支持 `*`、`**` 通配，后面的规则覆盖前面的规则；没有规则时默认 `Redact`。
+- 审计事件：把操作者、时间、实体、原因和脱敏后的差异组装成规范事件，计算 SHA-256，并可编码为 JSONL。
+- 追加式账本：连续序号、前序哈希、历史查询、头哈希和完整性校验。
+- 完整性校验：能发现局部改值、篡改元数据、改哈希、删除记录、调换顺序、断号等不一致。
+- 可运行演示：`moon run cmd/main` 展示允许字段明文、敏感字段脱敏、正常链校验通过、篡改被检出。
 
-## Quick start
+## 快速开始
 
-Run from the repository root. MoonBit toolchain and Git are required.
+在仓库根目录运行（需要 Git 和 MoonBit 工具链）：
 
 ```powershell
 moon version
@@ -37,26 +28,31 @@ moon test
 moon run cmd/main
 ```
 
-Expected test result at this commit:
+当前测试结果：
 
 ```text
-Total tests: 58, passed: 58, failed: 0
+Total tests: 58, passed: 58, failed: 0.
 ```
 
-The demo builds one audited `User` update from JSON snapshots. It prints the
-canonical JSONL event, a successful verification, then a failed verification
-after the actor is changed without recomputing the hash.
+演示会创建一个 `User` 更新审计事件：`email`、`profile.level`、`status` 按白名单保留新旧值，`phone`、`profile.note` 默认脱敏。它会打印完整 JSONL 事件、校验成功结果，以及篡改 `actor` 后检出的 `HASH_MISMATCH`。
 
-Example output shape:
+演示输出中的事件示例：
 
 ```json
 {"version":1,"seq":1,"occurred_at":"2026-12-22T10:00:00Z","actor":"cs:li","action":"update","entity_type":"User","entity_id":"u-1042","reason":"手机号与等级调整","changes":[{"path":"email","kind":"changed","before":"old@example.com","after":"new@example.com"},{"path":"phone","kind":"redacted"},{"path":"profile.level","kind":"changed","before":1,"after":2},{"path":"profile.note","kind":"redacted"},{"path":"status","kind":"changed","before":"pending","after":"paid"}],"prev_hash":"0000000000000000000000000000000000000000000000000000000000000000","hash":"8f721dcbca11f87c1a50038d063c31420c38b292a6d6fe72200daccc3eafd72b"}
 ```
 
-The actual run also prints `OK records=1`, the head hash, and
-`DETECTED code=HASH_MISMATCH seq=1` after tampering with `actor`.
+## 作为库使用
 
-## Minimal library usage
+在自己的 MoonBit 包中声明依赖别名 `@fieldtrail`，例如：
+
+```text
+import {
+  "Z3465785523/fieldtrail/src" @fieldtrail,
+}
+```
+
+最小用法：
 
 ```moonbit
 let ledger = @fieldtrail.Ledger::new()
@@ -75,85 +71,77 @@ let meta = @fieldtrail.AuditMeta::{
 }
 let event = ledger.append(meta, Some(before), Some(after), policy).unwrap()
 match ledger.verify() {
-  Ok(summary) => println("OK records=\{summary.records}")
-  Err(error) => println("INVALID \{error.code} at \{error.seq}")
+  Ok(summary) => println("校验通过，记录数=\{summary.records}")
+  Err(error) => println("校验失败：\{error.code}，位置=\{error.seq}")
 }
 ```
 
-The exact runnable example is in `cmd/main/main.mbt`.
+完整可运行示例见 `cmd/main/main.mbt`。
 
-## Policy rules
+## 脱敏规则
 
-- A path with no matching rule is **Redact**.
-- `Allow` keeps the field name and before/after values. Only use it for fields
-  that are safe to retain.
-- `Redact` keeps only the path and `"kind":"redacted"`; neither value is stored
-  in the event or hash payload.
-- `Omit` drops the change entirely.
-- Rules are ordered; the last matching rule wins. `*` matches one path
-  segment, `**` matches zero or more. Escape literal dots in field names as
-  `\.`.
-- Redaction happens before an event is built, hashed or serialized. An
-  explicit `Allow` cannot turn an already `Redacted` field back into plaintext.
-- Allowing a whole object path retains that object value as a whole when it is
-  reported by a `Changed` event. Prefer allowing specific scalar paths.
+- 一个字段路径没有任何规则匹配时，默认 **Redact（脱敏）**。
+- `Allow`：保留字段路径、修改前后值、修改前值和新值。只应对确实可以留存的字段使用。
+- `Redact`：事件里只留下路径和 `"kind":"redacted"`，旧值、新值都不进入事件和哈希输入。
+- `Omit`：整条字段变化完全丢弃，连路径都不留。
+- 规则按声明顺序匹配，**后面的规则覆盖前面的规则**。
+- `*` 匹配一个路径段，`**` 匹配零个或多个路径段；字段名里的字面点写成 `\.`。
+- 脱敏发生在事件构造、哈希和序列化之前；已经 `Redacted` 的变化不会被后面的 `Allow` 恢复明文。
+- 如果允许的是整个对象路径且该对象作为整体被修改/新增，那么对象内容会一并保留。应优先只允许具体标量字段路径。
 
-## Integrity model and limits
+## 完整性模型与限制
 
-Each event contains a version, contiguous sequence number, metadata, redacted
-changes, `prev_hash` and `hash`. The hash is lowercase SHA-256 over the
-canonical payload with all fields except `hash`; the first `prev_hash` is
-sixty-four zeroes.
+每条事件包含：版本、连续序号、时间、操作者、动作、实体类型与 ID、可选原因、脱敏后的字段变化、`prev_hash` 和 `hash`。`hash` 是除 `hash` 字段本身外整个规范 payload 的小写十六进制 SHA-256；第一条记录的 `prev_hash` 是 64 个 `0`。
 
-`verify` detects changed payloads, malformed or mismatched hashes, missing or
-reordered middle events, broken genesis and wrong previous-hash links.
+`verify` 可以发现：
 
-It is **not** an absolute anti-tamper guarantee:
+- 某条事件 payload 被改但哈希没改；
+- 哈希格式错误或重新计算不一致；
+- 中间记录被删除、后面记录序号断裂；
+- 首条记录被删除或顺序被调换；
+- 追加记录的 `prev_hash` 与上一条不一致；
+- 不支持的事件版本。
 
-- A valid prefix cannot reveal that trailing events were deleted. Anchor the
-  latest head hash externally to detect truncation.
-- Someone able to rewrite every event and recompute every hash can produce a
-  self-consistent forged chain unless the head is anchored elsewhere or
-  signatures are added.
-- `actor`, time and reason are supplied by the caller. FieldTrail records
-  them; it does not authenticate identity or guarantee they are truthful.
-- Redacted values cannot be reconstructed from an audit event.
+需要明确的边界：
 
-No database, web server, login service, distributed consensus, digital
-signature or legal compliance certification is part of v0.1.
+- **有效前缀不能证明尾部没有被截断**。要把最新头哈希写到外部可信位置做锚定。
+- 如果有人能改写全部事件并重算整条链，单靠 `verify` 无法发现；需要外部锚点或数字签名。
+- `actor`、时间、原因都由调用方传入。FieldTrail 只负责记录，不证明身份真实性。
+- 已脱敏的字段无法从审计事件还原原值。
+- v0.1 不包含数据库、Web 服务、登录鉴权、分布式共识、数字签名或法律合规认证。
 
-## Project layout
+## 项目结构
 
-| File | Responsibility |
-| --- | --- |
-| `fieldtrail.mbt` | `Action` operation type |
-| `value.mbt` | Typed value model and accessors |
-| `json.mbt` | Deterministic compact JSON encoder |
-| `json_parser.mbt` | Strict JSON parser with character-offset errors |
-| `diff.mbt` | Path escaping and recursive field-level diff |
-| `policy.mbt` | Default-deny redaction rules and wildcard matching |
-| `event.mbt` | Audit metadata and event model |
-| `canonical_event.mbt` | Canonical event payload and JSONL encoding |
-| `digest.mbt` | SHA-256 helpers |
-| `ledger.mbt` | Append-only ledger, history and raw CREATE/DELETE field walking |
-| `verify.mbt` | Chain integrity verification |
-| `cmd/main/main.mbt` | Runnable end-to-end demo |
-| `*_test.mbt` | Black-box unit/integration tests |
+```text
+moon-fieldtrail/
+├─ src/                    # 核心库与测试都在这里
+│  ├─ fieldtrail.mbt       # Action 操作类型
+│  ├─ value.mbt            # 值模型与访问器
+│  ├─ json.mbt             # 确定性 JSON 编码
+│  ├─ json_parser.mbt      # 严格 JSON 解析与错误位置
+│  ├─ diff.mbt             # 路径转义、嵌套字段差异
+│  ├─ policy.mbt           # 默认脱敏与通配规则
+│  ├─ event.mbt            # 审计元数据与事件模型
+│  ├─ canonical_event.mbt  # 规范事件编码与 JSONL
+│  ├─ digest.mbt           # SHA-256
+│  ├─ ledger.mbt           # 追加式账本与历史查询
+│  ├─ verify.mbt           # 哈希链完整性校验
+│  └─ *_test.mbt           # 黑盒单元/集成测试
+├─ cmd/main/main.mbt       # 可运行端到端演示
+├─ moon.mod                # 模块元数据和依赖
+├─ README.md
+└─ LICENSE
+```
 
-## Planned next
+## 后续计划（尚未实现）
 
-Persistent JSONL segments and checkpoints, event decoding from stored files,
-query filters and paging, state replay with explicit unknown redacted fields,
-Markdown reports, expanded CLI commands and more adversarial tests. These are
-not implemented yet.
+持久化 JSONL 分段和检查点、从已保存事件解码校验、查询过滤与分页、状态重放（明确标记脱敏字段为未知）、Markdown 审计报告、更多 CLI 子命令、更系统的对抗测试与文档。这些是后续工作，不是当前已完成能力。
 
-## License and dependencies
+## 许可证与依赖
 
-Project license: Apache-2.0 (see `LICENSE`).
+- 项目许可证：Apache-2.0，见 `LICENSE`。
+- 第三方依赖：`gmlewis/sha256@0.18.3`，Apache-2.0，在 `moon.mod` 中声明；传递依赖为 `gmlewis/base64`。
+- 使用 MoonBit 工具链与标准库完成 UTF-8 编码、缓冲区和测试。
+- 没有复制其他审计类开源项目的源代码。
 
-Third-party dependency: `gmlewis/sha256@0.18.3` (Apache-2.0), declared in
-`moon.mod`; it uses `gmlewis/base64` transitively. MoonBit core toolchain and
-standard libraries are used for UTF-8, buffers and tests. No source code from
-other audit libraries is copied.
-
-Repository: <https://github.com/Z3465785523/moon-fieldtrail>
+仓库地址：<https://github.com/Z3465785523/moon-fieldtrail>
