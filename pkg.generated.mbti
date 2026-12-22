@@ -28,13 +28,19 @@ pub fn events_to_jsonl(Array[AuditEvent]) -> String
 
 pub fn genesis_hash() -> String
 
+pub fn history(Array[AuditEvent], String, String) -> Array[AuditEvent]
+
 pub fn parse_json(String) -> Result[Value, JsonError]
 
 pub fn path_matches(String, String) -> Bool
 
+pub fn raw_changes_for(Action, Value?, Value?) -> Array[FieldChange]
+
 pub fn sha256_hex(String) -> String
 
 pub fn split_path(String) -> Array[String]?
+
+pub fn verify(Array[AuditEvent]) -> Result[VerifySummary, VerifyError]
 
 pub fn with_computed_hash(AuditEvent) -> AuditEvent
 
@@ -90,6 +96,21 @@ pub(all) struct JsonError {
   message : String
 }
 
+pub struct Ledger {
+  items : Array[AuditEvent]
+  mut next_seq : Int32
+  mut head : String
+}
+pub fn Ledger::append(Self, AuditMeta, Value?, Value?, Policy) -> AuditEvent?
+pub fn Ledger::append_redacted(Self, AuditMeta, Array[FieldChange]) -> AuditEvent?
+pub fn Ledger::events(Self) -> Array[AuditEvent]
+pub fn Ledger::head_hash(Self) -> String
+pub fn Ledger::history(Self, String, String) -> Array[AuditEvent]
+pub fn Ledger::new() -> Self
+pub fn Ledger::record_count(Self) -> Int32
+pub fn Ledger::to_jsonl(Self) -> String
+pub fn Ledger::verify(Self) -> Result[VerifySummary, VerifyError]
+
 #derive(Eq, @debug.Debug)
 pub(all) struct Policy {
   rules : Array[(String, PolicyRule)]
@@ -123,6 +144,19 @@ pub fn Value::as_string(Self) -> String?
 pub fn Value::field(Self, String) -> Self?
 pub fn Value::is_scalar(Self) -> Bool
 pub fn Value::kind(Self) -> String
+
+#derive(Eq, @debug.Debug)
+pub(all) struct VerifyError {
+  code : String
+  seq : Int32
+  message : String
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct VerifySummary {
+  records : Int32
+  head_hash : String
+}
 
 // Type aliases
 
