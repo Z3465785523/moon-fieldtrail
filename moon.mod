@@ -13,17 +13,17 @@ name = "Z3465785523/fieldtrail"
 
 version = "0.1.0"
 
-readme = "README.mbt.md"
+readme = "README.md"
 
-repository = ""
+repository = "https://github.com/Z3465785523/moon-fieldtrail"
 
 license = "Apache-2.0"
 
-keywords = [ ]
+keywords = [ "audit", "security", "json", "sha256", "redaction" ]
 
 preferred_target = "wasm"
 
-description = ""
+description = "MoonBit-native field-level change audit ledger with default redaction and SHA-256 hash chains"
 
 import {
   "gmlewis/sha256@0.18.3",
