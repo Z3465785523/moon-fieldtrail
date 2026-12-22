@@ -24,3 +24,7 @@ keywords = [ ]
 preferred_target = "wasm"
 
 description = ""
+
+import {
+  "gmlewis/sha256@0.18.3",
+}

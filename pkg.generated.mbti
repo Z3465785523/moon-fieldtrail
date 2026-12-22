@@ -10,17 +10,33 @@ pub fn append_path(String, String) -> String
 
 pub fn apply_policy(Array[FieldChange], Policy) -> Array[FieldChange]
 
+pub fn compute_event_hash(AuditEvent) -> String
+
 pub fn diff_values(Value, Value) -> Array[FieldChange]
+
+pub fn draft_event(AuditMeta, Int32, String, Array[FieldChange]) -> AuditEvent
+
+pub fn encode_event(AuditEvent) -> String
+
+pub fn encode_event_payload(AuditEvent) -> String
 
 pub fn encode_json(Value) -> String
 
 pub fn escape_path_segment(String) -> String
 
+pub fn events_to_jsonl(Array[AuditEvent]) -> String
+
+pub fn genesis_hash() -> String
+
 pub fn parse_json(String) -> Result[Value, JsonError]
 
 pub fn path_matches(String, String) -> Bool
 
+pub fn sha256_hex(String) -> String
+
 pub fn split_path(String) -> Array[String]?
+
+pub fn with_computed_hash(AuditEvent) -> AuditEvent
 
 // Errors
 
@@ -30,6 +46,32 @@ pub(all) enum Action {
   Create
   Update
   Delete
+}
+pub fn Action::as_str(Self) -> String
+
+#derive(Eq, @debug.Debug)
+pub(all) struct AuditEvent {
+  version : Int32
+  seq : Int32
+  occurred_at : String
+  actor : String
+  action : Action
+  entity_type : String
+  entity_id : String
+  reason : String?
+  changes : Array[FieldChange]
+  prev_hash : String
+  hash : String
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct AuditMeta {
+  occurred_at : String
+  actor : String
+  action : Action
+  entity_type : String
+  entity_id : String
+  reason : String?
 }
 
 #derive(Eq, @debug.Debug)
