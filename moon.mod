@@ -23,6 +23,8 @@ keywords = [ "audit", "security", "json", "sha256", "redaction" ]
 
 preferred_target = "wasm"
 
+supported_targets = "+wasm+native+llvm"
+
 description = "MoonBit-native field-level change audit ledger with default redaction and SHA-256 hash chains"
 
 import {

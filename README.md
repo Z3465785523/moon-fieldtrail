@@ -224,6 +224,7 @@ moon-fieldtrail/
 │  └─ *_test.mbt           # 黑盒单元/集成测试
 ├─ cmd/main/main.mbt       # 内存演示与 verify 校验 CLI
 ├─ moon.mod                # 模块元数据和依赖
+├─ .moonbit-toolchain      # CI 固定的 MoonBit 工具链版本
 ├─ README.md
 └─ LICENSE
 ```
@@ -231,6 +232,12 @@ moon-fieldtrail/
 ## 后续计划（尚未实现）
 
 持久化 JSONL 分段和检查点、状态重放（明确标记脱敏字段为未知）、Markdown 审计报告、更多 CLI 子命令、更系统的对抗测试与文档。这些是后续工作，不是当前已完成能力。W1 已完成事件解码与 JSONL 读回，W2 已完成单文件 JSONL 读取/保存/安全追加与 `verify <path>` 校验 CLI，W3 已完成库级结构化查询与分页（`AuditQuery`/`query_events`/`Ledger::query`）；分段检查点、状态重放、CLI 查询过滤和报告仍未实现。
+
+## CI 与工具链
+
+CI 通过仓库根目录的 `.moonbit-toolchain` 固定 MoonBit 工具链版本为 `1.0.0-rc2+ca74ebe6d`（对应 `moon 0.1.20261207` / `moonc v1.0.0-rc2+ca74ebe6d`），与本地验证版本一致。原因：`moonbit-community/setup-moonbit` 的 `version` 输入只接受 `latest`/`nightly`/`pre-release` 频道，直接使用 `latest` 会拉到更新编译器，而新编译器会把 `pkg.generated.mbti` 头部改写为 `// Generated file, DON'T EDIT IT`，导致 `moon fmt` 后的 `git diff --exit-code` 失败；因此 workflow 改用官方安装脚本并显式传入 `.moonbit-toolchain` 中的完整版本号。升级工具链时需同步运行 `moon info`/`moon fmt` 并提交生成接口的真实格式变化。
+
+模块声明 `supported_targets = "+wasm+native+llvm"`：存储层使用的 `moonbitlang/core/async/fs` 在 `js` 与 `wasm-gc` 后端不提供文件 API，因此这两个后端不在支持范围内；`moon test --target all` 会对支持的 `wasm` 与 `native` 后端运行测试。
 
 ## 许可证与依赖
 
