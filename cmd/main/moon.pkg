@@ -1,5 +1,6 @@
 import {
   "Z3465785523/fieldtrail/src" @fieldtrail,
+  "moonbitlang/core/env",
 }
 
 pkgtype(kind: "executable")

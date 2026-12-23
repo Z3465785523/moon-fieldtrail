@@ -4,7 +4,7 @@
 
 FieldTrail 比较业务记录修改前后的值，按策略决定哪些字段可以保留原值，未授权字段一律默认脱敏，最后生成带 SHA-256 哈希链的审计事件。
 
-> 当前状态：v0.1 早期开发阶段。核心库和端到端演示已经能运行并通过测试；“后续计划”中的持久化、查询、重放、报告等还不是已完成功能。
+> 当前状态：v0.1 早期开发阶段。核心库、端到端演示和 JSONL 文件存储/校验 CLI 已能运行并通过测试；“后续计划”中的分段检查点、查询、重放、报告等还不是已完成功能。
 
 ## 现在能做什么
 
@@ -15,6 +15,8 @@ FieldTrail 比较业务记录修改前后的值，按策略决定哪些字段可
 - 默认脱敏策略：`Allow`、`Redact`、`Omit` 三种规则，支持 `*`、`**` 通配，后面的规则覆盖前面的规则；没有规则时默认 `Redact`。
 - 审计事件：把操作者、时间、实体、原因和脱敏后的差异组装成规范事件，计算 SHA-256，并可编码为 JSONL。
 - 事件解码与 JSONL 读回：把规范事件 JSON 或 JSONL 严格还原为 `AuditEvent`，校验字段结构并保留带行号/偏移的错误；可与 `verify` 组合校验已保存记录。
+- JSONL 文件存储：读取文件并严格解码、校验整条链；保存规范 JSONL；对已验证账本安全追加（同目录临时文件 + rename，拒绝在损坏链上追加，无变化为空操作）；空文件是合法空账本，存储为单写者模型。
+- 校验 CLI：`moon run cmd/main -- verify <path>` 只读校验 JSONL 文件，区分合法、格式/行错误、哈希链错误和 I/O/用法错误，并返回明确退出码。
 - 追加式账本：连续序号、前序哈希、历史查询、头哈希和完整性校验。
 - 完整性校验：能发现局部改值、篡改元数据、改哈希、删除记录、调换顺序、断号等不一致。
 - 可运行演示：`moon run cmd/main` 展示允许字段明文、敏感字段脱敏、正常链校验通过、篡改被检出。
@@ -27,12 +29,13 @@ FieldTrail 比较业务记录修改前后的值，按策略决定哪些字段可
 moon version
 moon test
 moon run cmd/main
+moon run cmd/main -- help
 ```
 
-当前测试结果（原有 58 个 + 新增解码/JSONL 测试 15 个）：
+当前测试结果（原有 73 个 + 新增文件存储测试 10 个）：
 
 ```text
-Total tests: 73, passed: 73, failed: 0.
+Total tests: 83, passed: 83, failed: 0.
 ```
 
 演示会创建一个 `User` 更新审计事件：`email`、`profile.level`、`status` 按白名单保留新旧值，`phone`、`profile.note` 默认脱敏。它会打印完整 JSONL 事件、校验成功结果，以及篡改 `actor` 后检出的 `HASH_MISMATCH`。
@@ -94,6 +97,48 @@ let event = @fieldtrail.parse_event_json(single_line).unwrap()
 
 错误类型：`EventDecodeError` 给出出错字段路径 `path` 和 `message`；`EventLoadError` 区分 `JsonSyntax(JsonError)`（保留解析偏移 `offset`）与 `InvalidEvent(EventDecodeError)`，可调用 `message()`；`JsonlDecodeError` 给出从 1 开始的行号 `line`、行内偏移 `offset` 和 `message`。
 
+## JSONL 文件存储与校验 CLI
+
+库提供以下文件工作流（UTF-8 JSONL，每行一条规范事件）：
+
+```moonbit
+let ledger = @fieldtrail.Ledger::new()
+let event = ledger.append(meta, Some(before), Some(after), policy).unwrap()
+@fieldtrail.save_ledger_file("audit.jsonl", ledger).unwrap()
+let loaded = @fieldtrail.read_ledger_file("audit.jsonl").unwrap()
+let verified = @fieldtrail.Ledger::from_events(loaded.ledger.events()).unwrap()
+let appended = @fieldtrail.append_to_file(
+  "audit.jsonl", meta2, Some(before2), Some(after2), policy,
+).unwrap()
+```
+
+语义约定：
+
+- 空文件是合法空账本；读取不存在的文件返回 `FileStoreError::FileIo`；空文本也可被 `decode_events_jsonl` 还原为空数组。
+- 首次保存会把账本规范 JSONL 写入文件；非空账本末尾带一个换行。写入使用同目录临时文件后 `rename` 替换目标文件，写入或替换失败时不会把旧文件当成已成功更新，并尽力清理临时文件。
+- `append_to_file` 对已有文件先严格解码并 `verify`，验证通过后才计算新事件并整体原子替换写入；损坏或被篡改的文件会返回 `FileStoreError::Format` 或 `FileStoreError::Chain`，原文件内容保持不变。
+- 无变化或被 `Omit` 规则全部丢弃时返回 `Ok(None)`，不写文件、不改动已有字节；不存在的文件在无变化时也不会被创建。
+- 文件存储按单写者设计，不支持多个进程并发写入；并发写可能互相覆盖。
+- 错误类型 `FileStoreError`：`FileIo(message)`（路径/系统错误）、`Format(JsonlDecodeError)`（带行号和行内偏移）、`Chain(VerifyError)`（带 `code`/`seq`/`message`）；`Ledger::from_events` 只接受能通过现有 `verify` 的事件数组（空数组合法），否则返回 `VerifyError`。
+
+命令行校验：
+
+```powershell
+# 运行内存演示（退出码 0）
+moon run cmd/main
+moon run cmd/main -- demo
+
+# 查看用法和退出码约定（退出码 0）
+moon run cmd/main -- help
+moon run cmd/main -- --help
+
+# 只读校验 JSONL 文件
+moon run cmd/main -- verify audit.jsonl
+moon run cmd/main -- verify "C:\path with spaces\audit.jsonl"
+```
+
+`verify` 输出与退出码约定：合法（包括空账本）输出 `OK records=<记录数> head=<最新哈希>` 并返回 0；JSON 语法/结构/行错误输出 `ERROR code=FORMAT line=<行号> offset=<偏移> message=<原因>` 并返回 1；哈希链校验失败输出 `ERROR code=<VERIFY_CODE> seq=<序号> message=<原因>` 并返回 1；缺参数、多参数、未知命令或文件 I/O 失败输出用法/`ERROR code=IO ...` 并返回 2。`verify` 只读取，不修改文件。
+
 ## 脱敏规则
 
 - 一个字段路径没有任何规则匹配时，默认 **Redact（脱敏）**。
@@ -140,11 +185,12 @@ moon-fieldtrail/
 │  ├─ event.mbt            # 审计元数据与事件模型
 │  ├─ canonical_event.mbt  # 规范事件编码与 JSONL
 │  ├─ event_decoder.mbt    # 事件反向解码与 JSONL 读回
+│  ├─ file_store.mbt       # JSONL 文件读取、保存与安全追加
 │  ├─ digest.mbt           # SHA-256
 │  ├─ ledger.mbt           # 追加式账本与历史查询
 │  ├─ verify.mbt           # 哈希链完整性校验
 │  └─ *_test.mbt           # 黑盒单元/集成测试
-├─ cmd/main/main.mbt       # 可运行端到端演示
+├─ cmd/main/main.mbt       # 内存演示与 verify 校验 CLI
 ├─ moon.mod                # 模块元数据和依赖
 ├─ README.md
 └─ LICENSE
@@ -152,13 +198,13 @@ moon-fieldtrail/
 
 ## 后续计划（尚未实现）
 
-持久化 JSONL 分段和检查点、查询过滤与分页、状态重放（明确标记脱敏字段为未知）、Markdown 审计报告、更多 CLI 子命令、更系统的对抗测试与文档。这些是后续工作，不是当前已完成能力。从已保存事件解码并交给 `verify` 校验已在 W1 完成（见“事件解码与 JSONL 读回”）；文件持久化存储和状态重放仍未实现。
+持久化 JSONL 分段和检查点、查询过滤与分页、状态重放（明确标记脱敏字段为未知）、Markdown 审计报告、更多 CLI 子命令、更系统的对抗测试与文档。这些是后续工作，不是当前已完成能力。W1 已完成事件解码与 JSONL 读回，W2 已完成单文件 JSONL 读取/保存/安全追加与 `verify <path>` 校验 CLI；分段检查点、查询、状态重放和报告仍未实现。
 
 ## 许可证与依赖
 
 - 项目许可证：Apache-2.0，见 `LICENSE`。
-- 第三方依赖：`gmlewis/sha256@0.18.3`，Apache-2.0，在 `moon.mod` 中声明；传递依赖为 `gmlewis/base64`。
-- 使用 MoonBit 工具链与标准库完成 UTF-8 编码、缓冲区和测试。
+- 第三方依赖：`gmlewis/sha256@0.18.3`，Apache-2.0，在 `moon.mod` 中声明；传递依赖为 `gmlewis/base64`。W2 未引入新的第三方依赖。
+- 使用 MoonBit 工具链与标准库（包括 `moonbitlang/core/async/fs`、`moonbitlang/core/async`、`moonbitlang/core/env` 等）完成 UTF-8 编码、文件 I/O、缓冲区和测试。
 - 没有复制其他审计类开源项目的源代码。
 
 仓库地址：<https://github.com/Z3465785523/moon-fieldtrail>
