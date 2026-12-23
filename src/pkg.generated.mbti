@@ -12,6 +12,10 @@ pub fn apply_policy(Array[FieldChange], Policy) -> Array[FieldChange]
 
 pub fn compute_event_hash(AuditEvent) -> String
 
+pub fn decode_event(Value) -> Result[AuditEvent, EventDecodeError]
+
+pub fn decode_events_jsonl(String) -> Result[Array[AuditEvent], JsonlDecodeError]
+
 pub fn diff_values(Value, Value) -> Array[FieldChange]
 
 pub fn draft_event(AuditMeta, Int32, String, Array[FieldChange]) -> AuditEvent
@@ -29,6 +33,8 @@ pub fn events_to_jsonl(Array[AuditEvent]) -> String
 pub fn genesis_hash() -> String
 
 pub fn history(Array[AuditEvent], String, String) -> Array[AuditEvent]
+
+pub fn parse_event_json(String) -> Result[AuditEvent, EventLoadError]
 
 pub fn parse_json(String) -> Result[Value, JsonError]
 
@@ -81,6 +87,19 @@ pub(all) struct AuditMeta {
 }
 
 #derive(Eq, @debug.Debug)
+pub(all) struct EventDecodeError {
+  path : String
+  message : String
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum EventLoadError {
+  JsonSyntax(JsonError)
+  InvalidEvent(EventDecodeError)
+}
+pub fn EventLoadError::message(Self) -> String
+
+#derive(Eq, @debug.Debug)
 pub(all) enum FieldChange {
   Added(String, Value)
   Removed(String, Value)
@@ -92,6 +111,13 @@ pub fn FieldChange::path(Self) -> String
 
 #derive(Eq, @debug.Debug)
 pub(all) struct JsonError {
+  offset : Int32
+  message : String
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct JsonlDecodeError {
+  line : Int32
   offset : Int32
   message : String
 }

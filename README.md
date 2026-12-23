@@ -14,6 +14,7 @@ FieldTrail 比较业务记录修改前后的值，按策略决定哪些字段可
 - 嵌套字段差异：递归比较对象，生成稳定的点路径；字段名里的 `.` 和 `\` 会被转义；数组按整体比较。
 - 默认脱敏策略：`Allow`、`Redact`、`Omit` 三种规则，支持 `*`、`**` 通配，后面的规则覆盖前面的规则；没有规则时默认 `Redact`。
 - 审计事件：把操作者、时间、实体、原因和脱敏后的差异组装成规范事件，计算 SHA-256，并可编码为 JSONL。
+- 事件解码与 JSONL 读回：把规范事件 JSON 或 JSONL 严格还原为 `AuditEvent`，校验字段结构并保留带行号/偏移的错误；可与 `verify` 组合校验已保存记录。
 - 追加式账本：连续序号、前序哈希、历史查询、头哈希和完整性校验。
 - 完整性校验：能发现局部改值、篡改元数据、改哈希、删除记录、调换顺序、断号等不一致。
 - 可运行演示：`moon run cmd/main` 展示允许字段明文、敏感字段脱敏、正常链校验通过、篡改被检出。
@@ -28,10 +29,10 @@ moon test
 moon run cmd/main
 ```
 
-当前测试结果：
+当前测试结果（原有 58 个 + 新增解码/JSONL 测试 14 个）：
 
 ```text
-Total tests: 58, passed: 58, failed: 0.
+Total tests: 72, passed: 72, failed: 0.
 ```
 
 演示会创建一个 `User` 更新审计事件：`email`、`profile.level`、`status` 按白名单保留新旧值，`phone`、`profile.note` 默认脱敏。它会打印完整 JSONL 事件、校验成功结果，以及篡改 `actor` 后检出的 `HASH_MISMATCH`。
@@ -78,6 +79,21 @@ match ledger.verify() {
 
 完整可运行示例见 `cmd/main/main.mbt`。
 
+## 事件解码与 JSONL 读回
+
+`parse_event_json` 读取单条规范事件 JSON，`decode_events_jsonl` 逐行读取 JSONL。JSONL 接受 LF 和 CRLF 行尾，文件末尾可以有且仅有一个结尾换行；空文本返回空数组；空行或把多个对象放在同一行都会报错并指出行号。解码只还原结构，不保证整条哈希链有效，可继续交给 `verify`：
+
+```moonbit
+let events = @fieldtrail.decode_events_jsonl(saved_jsonl).unwrap()
+match @fieldtrail.verify(events) {
+  Ok(summary) => println("校验通过，记录数=\{summary.records}")
+  Err(error) => println("校验失败：\{error.code}，位置=\{error.seq}")
+}
+let event = @fieldtrail.parse_event_json(single_line).unwrap()
+```
+
+错误类型：`EventDecodeError` 给出出错字段路径 `path` 和 `message`；`EventLoadError` 区分 `JsonSyntax(JsonError)`（保留解析偏移 `offset`）与 `InvalidEvent(EventDecodeError)`，可调用 `message()`；`JsonlDecodeError` 给出从 1 开始的行号 `line`、行内偏移 `offset` 和 `message`。
+
 ## 脱敏规则
 
 - 一个字段路径没有任何规则匹配时，默认 **Redact（脱敏）**。
@@ -123,6 +139,7 @@ moon-fieldtrail/
 │  ├─ policy.mbt           # 默认脱敏与通配规则
 │  ├─ event.mbt            # 审计元数据与事件模型
 │  ├─ canonical_event.mbt  # 规范事件编码与 JSONL
+│  ├─ event_decoder.mbt    # 事件反向解码与 JSONL 读回
 │  ├─ digest.mbt           # SHA-256
 │  ├─ ledger.mbt           # 追加式账本与历史查询
 │  ├─ verify.mbt           # 哈希链完整性校验
@@ -135,7 +152,7 @@ moon-fieldtrail/
 
 ## 后续计划（尚未实现）
 
-持久化 JSONL 分段和检查点、从已保存事件解码校验、查询过滤与分页、状态重放（明确标记脱敏字段为未知）、Markdown 审计报告、更多 CLI 子命令、更系统的对抗测试与文档。这些是后续工作，不是当前已完成能力。
+持久化 JSONL 分段和检查点、查询过滤与分页、状态重放（明确标记脱敏字段为未知）、Markdown 审计报告、更多 CLI 子命令、更系统的对抗测试与文档。这些是后续工作，不是当前已完成能力。从已保存事件解码并交给 `verify` 校验已在 W1 完成（见“事件解码与 JSONL 读回”）；文件持久化存储和状态重放仍未实现。
 
 ## 许可证与依赖
 
