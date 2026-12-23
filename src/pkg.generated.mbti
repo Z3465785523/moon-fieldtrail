@@ -239,6 +239,7 @@ pub(all) struct ReplayResult {
   entity_type : String
   entity_id : String
   known_fields : Map[String, Value]
+  known_object_paths : Array[String]
   unknown_paths : Array[String]
   deleted : Bool
   issues : Array[ReplayIssue]

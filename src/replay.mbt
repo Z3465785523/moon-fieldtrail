@@ -37,13 +37,15 @@ pub(all) struct ReplayIssue {
 }
 
 ///|
-/// Result of replaying one entity's events. Known leaves are keyed by stable
-/// FieldTrail paths; unknown paths are sorted and deduplicated.
+/// Result of replaying one entity's events. Known leaf values are keyed by
+/// stable FieldTrail paths; known object existence is tracked separately so
+/// empty objects remain readable; unknown paths are sorted and deduplicated.
 #derive(Eq, Debug)
 pub(all) struct ReplayResult {
   entity_type : String
   entity_id : String
   known_fields : Map[String, Value]
+  known_object_paths : Array[String]
   unknown_paths : Array[String]
   deleted : Bool
   issues : Array[ReplayIssue]
@@ -52,7 +54,11 @@ pub(all) struct ReplayResult {
 
 ///|
 pub fn ReplayResult::known_value(self : ReplayResult, path : String) -> Value? {
-  replay_known_value_at(self.known_fields, path)
+  let known_objects : Map[String, Unit] = Map([])
+  for object_path in self.known_object_paths {
+    known_objects.set(object_path, ())
+  }
+  replay_known_value_at(self.known_fields, known_objects, path)
 }
 
 ///|
@@ -74,6 +80,7 @@ pub fn ReplayResult::has_conflicts(self : ReplayResult) -> Bool {
 ///|
 priv struct ReplayState {
   known : Map[String, Value]
+  known_objects : Map[String, Unit]
   unknown : Map[String, Unit]
   issues : Array[ReplayIssue]
   mut created : Bool
@@ -85,6 +92,7 @@ priv struct ReplayState {
 fn replay_new_state() -> ReplayState {
   {
     known: Map([]),
+    known_objects: Map([]),
     unknown: Map([]),
     issues: [],
     created: false,
@@ -167,36 +175,117 @@ fn replay_remove_unknown_subtree(
 }
 
 ///|
+fn replay_remove_known_objects_subtree(
+  known_objects : Map[String, Unit],
+  prefix : String,
+) -> Unit {
+  let keys : Array[String] = []
+  for key, _ in known_objects {
+    if replay_path_within(key, prefix) {
+      keys.push(key)
+    }
+  }
+  for key in keys {
+    known_objects.remove(key)
+  }
+}
+
+///|
+fn replay_has_known_presence(
+  known : Map[String, Value],
+  known_objects : Map[String, Unit],
+  prefix : String,
+) -> Bool {
+  if known_objects.contains(prefix) {
+    return true
+  }
+  if replay_has_known_subtree(known, prefix) {
+    return true
+  }
+  for key, _ in known_objects {
+    if replay_path_within(key, prefix) {
+      return true
+    }
+  }
+  false
+}
+
+///|
+fn replay_ensure_known_ancestors(state : ReplayState, path : String) -> Unit {
+  match split_path(path) {
+    Some(segments) => {
+      let mut prefix = ""
+      for index in 0..<(segments.length() - 1) {
+        prefix = append_path(prefix, segments[index])
+        state.known_objects.set(prefix, ())
+      }
+    }
+    None => ()
+  }
+}
+
+///|
 fn replay_flatten_into(
+  state : ReplayState,
   path : String,
   value : Value,
-  known : Map[String, Value],
 ) -> Unit {
   match value {
-    ObjVal(fields) =>
-      if fields.is_empty() {
-        known.set(path, clone_value(value))
-      } else {
-        for key, child in fields {
-          replay_flatten_into(append_path(path, key), child, known)
-        }
+    ObjVal(fields) => {
+      replay_ensure_known_ancestors(state, path)
+      state.known_objects.set(path, ())
+      for key, child in fields {
+        replay_flatten_into(state, append_path(path, key), child)
       }
-    _ => known.set(path, clone_value(value))
+    }
+    _ => {
+      replay_ensure_known_ancestors(state, path)
+      state.known.set(path, clone_value(value))
+    }
   }
 }
 
 ///|
 fn replay_set_known(state : ReplayState, path : String, value : Value) -> Unit {
   replay_remove_known_subtree(state.known, path)
+  replay_remove_known_objects_subtree(state.known_objects, path)
   replay_remove_unknown_subtree(state.unknown, path)
-  replay_flatten_into(path, value, state.known)
+  replay_flatten_into(state, path, value)
 }
 
 ///|
 fn replay_mark_unknown(state : ReplayState, path : String) -> Unit {
   replay_remove_known_subtree(state.known, path)
+  replay_remove_known_objects_subtree(state.known_objects, path)
   replay_remove_unknown_subtree(state.unknown, path)
   state.unknown.set(path, ())
+}
+
+///|
+fn replay_ensure_nested_object(
+  tree : Map[String, Value],
+  segments : Array[String],
+  index : Int32,
+) -> Unit {
+  if index >= segments.length() {
+    return
+  }
+  let key = segments[index]
+  if index + 1 == segments.length() {
+    if !tree.contains(key) {
+      tree.set(key, ObjVal(Map([])))
+    }
+  } else {
+    let child : Map[String, Value] = match tree.get(key) {
+      Some(ObjVal(existing)) => existing
+      _ => {
+        let created : Map[String, Value] = Map([])
+        tree.set(key, ObjVal(created))
+        created
+      }
+    }
+    replay_ensure_nested_object(child, segments, index + 1)
+  }
 }
 
 ///|
@@ -223,11 +312,15 @@ fn replay_insert_nested(
 }
 
 ///|
-fn replay_known_value_at(known : Map[String, Value], path : String) -> Value? {
+fn replay_known_value_at(
+  known : Map[String, Value],
+  known_objects : Map[String, Unit],
+  path : String,
+) -> Value? {
   match known.get(path) {
     Some(value) => Some(clone_value(value))
     None => {
-      if !replay_has_known_subtree(known, path) {
+      if !replay_has_known_presence(known, known_objects, path) {
         return None
       }
       let prefix_segments = match split_path(path) {
@@ -235,6 +328,21 @@ fn replay_known_value_at(known : Map[String, Value], path : String) -> Value? {
         None => return None
       }
       let root : Map[String, Value] = Map([])
+      for key, _ in known_objects {
+        if key != path && replay_path_within(key, path) {
+          match split_path(key) {
+            Some(segments) =>
+              if segments.length() > prefix_segments.length() {
+                replay_ensure_nested_object(
+                  root,
+                  segments,
+                  prefix_segments.length(),
+                )
+              }
+            None => ()
+          }
+        }
+      }
       for key, value in known {
         if key != path && replay_path_within(key, path) {
           match split_path(key) {
@@ -276,7 +384,7 @@ fn replay_apply_added(
   path : String,
   value : Value,
 ) -> Unit {
-  match replay_known_value_at(state.known, path) {
+  match replay_known_value_at(state.known, state.known_objects, path) {
     Some(existing) =>
       if existing != value {
         replay_add_issue(
@@ -301,7 +409,7 @@ fn replay_apply_removed(
   path : String,
   value : Value,
 ) -> Unit {
-  match replay_known_value_at(state.known, path) {
+  match replay_known_value_at(state.known, state.known_objects, path) {
     Some(current) =>
       if current != value {
         replay_add_issue(
@@ -315,7 +423,7 @@ fn replay_apply_removed(
         )
       }
     None =>
-      if !replay_has_known_subtree(state.known, path) &&
+      if !replay_has_known_presence(state.known, state.known_objects, path) &&
         !replay_is_unknown(state.unknown, path) &&
         !replay_has_unknown_subtree(state.unknown, path) {
         replay_add_issue(
@@ -330,6 +438,7 @@ fn replay_apply_removed(
       }
   }
   replay_remove_known_subtree(state.known, path)
+  replay_remove_known_objects_subtree(state.known_objects, path)
   replay_remove_unknown_subtree(state.unknown, path)
 }
 
@@ -341,7 +450,7 @@ fn replay_apply_changed(
   before : Value,
   after : Value,
 ) -> Unit {
-  match replay_known_value_at(state.known, path) {
+  match replay_known_value_at(state.known, state.known_objects, path) {
     Some(current) =>
       if current == before {
         replay_set_known(state, path, after)
@@ -451,10 +560,16 @@ pub fn replay_entity(
     unknown_paths.push(path)
   }
   unknown_paths.sort_by(fn(a, b) { a.lexical_compare(b) })
+  let known_object_paths : Array[String] = []
+  for path, _ in state.known_objects {
+    known_object_paths.push(path)
+  }
+  known_object_paths.sort_by(fn(a, b) { a.lexical_compare(b) })
   {
     entity_type,
     entity_id,
     known_fields: state.known,
+    known_object_paths,
     unknown_paths,
     deleted: state.deleted,
     issues: state.issues,

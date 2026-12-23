@@ -34,10 +34,10 @@ moon run cmd/main
 moon run cmd/main -- help
 ```
 
-当前测试结果（原有 110 个 + 新增状态重建测试 20 个）：
+当前测试结果（原有 130 个 + 新增空对象状态回归测试 8 个）：
 
 ```text
-Total tests: 130, passed: 130, failed: 0.
+Total tests: 138, passed: 138, failed: 0.
 ```
 
 演示会创建一个 `User` 更新审计事件：`email`、`profile.level`、`status` 按白名单保留新旧值，`phone`、`profile.note` 默认脱敏。它会打印完整 JSONL 事件、校验成功结果，以及篡改 `actor` 后检出的 `HASH_MISMATCH`。
@@ -185,12 +185,12 @@ let issues = result.issues
 let applied = result.events_applied
 ```
 
-`ReplayResult` 包含 `entity_type`、`entity_id`、`known_fields`、`unknown_paths`、`deleted`、`issues`、`events_applied`，并提供 `known_value(path)`、`has_issues()`、`has_conflicts()`。`ReplayIssue` 带 `kind`、`seq`、`path`、`message`、`expected`、`actual`，错误类别包括 `MISSING_CREATE`、`EVENT_AFTER_DELETE`、`MISSING_VALUE`、`UNKNOWN_BEFORE`、`CONFLICT`、`ADD_CONFLICT`、`REMOVE_CONFLICT`。
+`ReplayResult` 包含 `entity_type`、`entity_id`、`known_fields`、`known_object_paths`、`unknown_paths`、`deleted`、`issues`、`events_applied`，并提供 `known_value(path)`、`has_issues()`、`has_conflicts()`。`known_fields` 只保存叶/原子值（标量、数组、`Null` 等）；已知对象（包括空对象）的存在性单独保存在排序后的 `known_object_paths` 中。`ReplayIssue` 带 `kind`、`seq`、`path`、`message`、`expected`、`actual`，错误类别包括 `MISSING_CREATE`、`EVENT_AFTER_DELETE`、`MISSING_VALUE`、`UNKNOWN_BEFORE`、`CONFLICT`、`ADD_CONFLICT`、`REMOVE_CONFLICT`。
 
 语义约定：
 
 - 只处理 `entity_type` 与 `entity_id` 同时匹配的事件，其他实体完全忽略；全局 `seq` 不在本实体事件间连续是正常的。`Ledger::replay` 与自由函数 `replay_entity` 结果一致。自由函数假设调用者传入已排序、已验证的事件，不替代 `verify`。
-- 已知字段使用稳定的 FieldTrail 路径：非空 `ObjVal` 会递归展平为带转义字段名的叶路径（如 `profile.level`、`profile.name`），因此先 `Added("profile", ObjVal(...))` 再 `Changed("profile.level", ...)` 会正常匹配，不会出现假冲突。空 `ObjVal` 作为整体值保存；`ArrVal`、标量、`Null`、空字符串、`0`、`false` 都按整体值保留，数组不按索引拆分。`known_value(path)` 可读取叶路径，也可从已知子树重建对象值（只包含已知字段，不包含 `unknown_paths` 中的未知分支）。
+- 已知字段使用稳定的 FieldTrail 路径：非空 `ObjVal` 会递归展平为带转义字段名的叶路径（如 `profile.level`、`profile.name`），因此先 `Added("profile", ObjVal(...))` 再 `Changed("profile.level", ...)` 会正常匹配，不会出现假冲突。空 `ObjVal` 通过对象存在性（`known_object_paths`）表示，不写入 `known_fields` 作为父条目；空对象后续新增任意深度子字段不会被旧空对象遮蔽，删除最后一个子字段后父对象仍保留为已知空对象（读取为 `ObjVal({})`）。整体替换为空对象（`Changed` 或 `Added`）也保持同样语义。`ArrVal`、标量、`Null`、空字符串、`0`、`false` 都按整体值保留，数组不按索引拆分。`known_value(path)` 可读取叶路径，也可从已知子树和已知对象路径重建对象值；若路径下存在 `unknown_paths` 的未知分支，`known_value` 只返回已知投影（不包含未知分支，可能为空对象），需结合 `unknown_paths` 判断完整性，不能把投影当作完整实际对象。
 - `Added` 设置/整体替换路径（对象会展开并清理旧子树）；与已有已知值不同会记录 `ADD_CONFLICT` 并采用新值。`Removed` 移除路径及其子树；不再处于未知列表；若与已知值不一致记录 `REMOVE_CONFLICT`，对不存在路径记录 `MISSING_VALUE`。
 - `Changed` 在当前已知值等于 `before` 时更新为 `after`；不相等时记录 `CONFLICT`（带 `seq`、`path`、`expected`/`actual`）并保留原已知值，不静默覆盖。当前路径未知时记录 `UNKNOWN_BEFORE` 并采用显式给出的 `after`；从未记录过时记录 `MISSING_VALUE` 并采用 `after`。
 - `Redacted(path)` 立即清除该路径及子树的已知值并标记为未知；此前即使已知明文也不会保留，后续读取为 `None`。未知路径列表按字典序排序并去重；未知路径之后被显式 `Changed` 会变为已知并记录 `UNKNOWN_BEFORE`，被 `Removed` 后不再未知。

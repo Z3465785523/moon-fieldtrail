@@ -599,3 +599,210 @@ test "Added conflicting with an existing known value records AddConflict" {
     None => fail("expected AddConflict issue")
   }
 }
+
+///|
+test "empty object later gains a direct child without stale parent shadowing" {
+  let events = [
+    rp_event(1, @src.Create, "User", "u-1", [
+      @src.Added("profile", @src.ObjVal(Map([]))),
+    ]),
+    rp_event(2, @src.Update, "User", "u-1", [
+      @src.Added("profile.name", @src.StrVal("Ada")),
+    ]),
+  ]
+  let result = @src.replay_entity(events, "User", "u-1")
+  assert_eq(result.known_value("profile.name"), Some(@src.StrVal("Ada")))
+  assert_eq(
+    result.known_value("profile"),
+    Some(@src.ObjVal({ "name": @src.StrVal("Ada") })),
+  )
+  assert_true(!result.known_fields.contains("profile"))
+  assert_eq(result.known_object_paths, ["profile"])
+  assert_eq(result.issues, [])
+}
+
+///|
+test "deep empty object later gains a grandchild and every ancestor reads consistently" {
+  let events = [
+    rp_event(1, @src.Create, "User", "u-1", [
+      @src.Added("a", @src.ObjVal({ "b": @src.ObjVal(Map([])) })),
+    ]),
+    rp_event(2, @src.Update, "User", "u-1", [
+      @src.Added("a.b.c", @src.StrVal("x")),
+    ]),
+  ]
+  let result = @src.replay_entity(events, "User", "u-1")
+  assert_eq(result.known_value("a.b.c"), Some(@src.StrVal("x")))
+  assert_eq(
+    result.known_value("a.b"),
+    Some(@src.ObjVal({ "c": @src.StrVal("x") })),
+  )
+  assert_eq(
+    result.known_value("a"),
+    Some(@src.ObjVal({ "b": @src.ObjVal({ "c": @src.StrVal("x") }) })),
+  )
+  assert_true(!result.known_fields.contains("a.b"))
+  assert_eq(result.known_object_paths, ["a", "a.b"])
+  assert_eq(result.issues, [])
+}
+
+///|
+test "removing the last child keeps the known parent as an empty object" {
+  let events = [
+    rp_event(1, @src.Create, "User", "u-1", [
+      @src.Added("profile", @src.ObjVal({ "name": @src.StrVal("Ada") })),
+    ]),
+    rp_event(2, @src.Update, "User", "u-1", [
+      @src.Removed("profile.name", @src.StrVal("Ada")),
+    ]),
+  ]
+  let result = @src.replay_entity(events, "User", "u-1")
+  assert_eq(result.known_value("profile.name"), None)
+  assert_eq(result.known_value("profile"), Some(@src.ObjVal(Map([]))))
+  assert_eq(result.known_fields.length(), 0)
+  assert_eq(result.known_object_paths, ["profile"])
+  assert_eq(result.issues, [])
+}
+
+///|
+test "removing the last nested grandchild restores nested empty objects" {
+  let events = [
+    rp_event(1, @src.Create, "User", "u-1", [
+      @src.Added(
+        "a",
+        @src.ObjVal({ "b": @src.ObjVal({ "c": @src.StrVal("x") }) }),
+      ),
+    ]),
+    rp_event(2, @src.Update, "User", "u-1", [
+      @src.Removed("a.b.c", @src.StrVal("x")),
+    ]),
+  ]
+  let result = @src.replay_entity(events, "User", "u-1")
+  assert_eq(result.known_value("a.b.c"), None)
+  assert_eq(result.known_value("a.b"), Some(@src.ObjVal(Map([]))))
+  assert_eq(
+    result.known_value("a"),
+    Some(@src.ObjVal({ "b": @src.ObjVal(Map([])) })),
+  )
+  assert_eq(result.known_fields.length(), 0)
+  assert_eq(result.known_object_paths, ["a", "a.b"])
+  assert_eq(result.issues, [])
+}
+
+///|
+test "removing one of several children keeps siblings and deleting all yields empty object" {
+  let events = [
+    rp_event(1, @src.Create, "User", "u-1", [
+      @src.Added(
+        "profile",
+        @src.ObjVal({ "level": @src.IntVal(1L), "name": @src.StrVal("Ada") }),
+      ),
+    ]),
+    rp_event(2, @src.Update, "User", "u-1", [
+      @src.Removed("profile.name", @src.StrVal("Ada")),
+    ]),
+    rp_event(3, @src.Update, "User", "u-1", [
+      @src.Removed("profile.level", @src.IntVal(1L)),
+    ]),
+  ]
+  let after_one = @src.replay_entity([events[0], events[1]], "User", "u-1")
+  assert_eq(after_one.known_value("profile.name"), None)
+  assert_eq(
+    after_one.known_value("profile"),
+    Some(@src.ObjVal({ "level": @src.IntVal(1L) })),
+  )
+  assert_eq(after_one.known_value("profile.level"), Some(@src.IntVal(1L)))
+  assert_eq(after_one.issues, [])
+  let after_all = @src.replay_entity(events, "User", "u-1")
+  assert_eq(after_all.known_value("profile.level"), None)
+  assert_eq(after_all.known_value("profile"), Some(@src.ObjVal(Map([]))))
+  assert_eq(after_all.known_fields.length(), 0)
+  assert_eq(after_all.known_object_paths, ["profile"])
+  assert_eq(after_all.issues, [])
+}
+
+///|
+test "whole object replacement to empty object stays consistent via Changed and Added" {
+  let old = @src.ObjVal({ "level": @src.IntVal(1L) })
+  let empty = @src.ObjVal(Map([]))
+  let changed_events = [
+    rp_event(1, @src.Create, "User", "u-1", [@src.Added("profile", old)]),
+    rp_event(2, @src.Update, "User", "u-1", [
+      @src.Changed("profile", old, empty),
+    ]),
+  ]
+  let changed = @src.replay_entity(changed_events, "User", "u-1")
+  assert_eq(changed.known_value("profile"), Some(@src.ObjVal(Map([]))))
+  assert_eq(changed.known_value("profile.level"), None)
+  assert_eq(changed.known_fields.length(), 0)
+  assert_eq(changed.known_object_paths, ["profile"])
+  assert_eq(changed.issues, [])
+  let added_events = [
+    rp_event(1, @src.Create, "User", "u-1", [@src.Added("profile", old)]),
+    rp_event(2, @src.Update, "User", "u-1", [@src.Added("profile", empty)]),
+  ]
+  let added = @src.replay_entity(added_events, "User", "u-1")
+  assert_eq(added.known_value("profile"), Some(@src.ObjVal(Map([]))))
+  assert_eq(added.known_value("profile.level"), None)
+  assert_eq(added.known_fields.length(), 0)
+  assert_eq(added.known_object_paths, ["profile"])
+  assert_true(added.has_conflicts())
+  let add_conflict = rp_find_issue(added, @src.AddConflict)
+  assert_true(add_conflict is Some(_))
+}
+
+///|
+test "empty object is distinct from null, empty string, zero, and false" {
+  let events = [
+    rp_event(1, @src.Create, "User", "u-1", [
+      @src.Added("empty_obj", @src.ObjVal(Map([]))),
+      @src.Added("null_value", @src.Null),
+      @src.Added("empty_string", @src.StrVal("")),
+      @src.Added("zero", @src.IntVal(0L)),
+      @src.Added("false_value", @src.BoolVal(false)),
+    ]),
+  ]
+  let result = @src.replay_entity(events, "User", "u-1")
+  assert_eq(result.known_value("empty_obj"), Some(@src.ObjVal(Map([]))))
+  assert_eq(result.known_value("null_value"), Some(@src.Null))
+  assert_eq(result.known_value("empty_string"), Some(@src.StrVal("")))
+  assert_eq(result.known_value("zero"), Some(@src.IntVal(0L)))
+  assert_eq(result.known_value("false_value"), Some(@src.BoolVal(false)))
+  assert_eq(result.known_fields.length(), 4)
+  assert_eq(result.known_object_paths, ["empty_obj"])
+  assert_eq(result.issues, [])
+}
+
+///|
+test "empty object with redacted branch reports known projection and unknown separately" {
+  let with_known_sibling = [
+    rp_event(1, @src.Create, "User", "u-1", [
+      @src.Added("profile", @src.ObjVal(Map([]))),
+      @src.Added("profile.name", @src.StrVal("Ada")),
+    ]),
+    rp_event(2, @src.Update, "User", "u-1", [@src.Redacted("profile.phone")]),
+  ]
+  let result = @src.replay_entity(with_known_sibling, "User", "u-1")
+  assert_eq(result.known_value("profile.name"), Some(@src.StrVal("Ada")))
+  assert_eq(result.known_value("profile.phone"), None)
+  assert_eq(
+    result.known_value("profile"),
+    Some(@src.ObjVal({ "name": @src.StrVal("Ada") })),
+  )
+  assert_eq(result.unknown_paths, ["profile.phone"])
+  assert_eq(result.known_object_paths, ["profile"])
+  assert_eq(result.issues, [])
+  let only_unknown_child = [
+    rp_event(1, @src.Create, "User", "u-1", [
+      @src.Added("profile", @src.ObjVal(Map([]))),
+    ]),
+    rp_event(2, @src.Update, "User", "u-1", [@src.Redacted("profile.phone")]),
+  ]
+  let projected = @src.replay_entity(only_unknown_child, "User", "u-1")
+  assert_eq(projected.known_value("profile.phone"), None)
+  assert_eq(projected.unknown_paths, ["profile.phone"])
+  assert_eq(projected.known_value("profile"), Some(@src.ObjVal(Map([]))))
+  assert_eq(projected.known_object_paths, ["profile"])
+  assert_eq(projected.known_fields.length(), 0)
+  assert_eq(projected.issues, [])
+}
