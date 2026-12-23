@@ -48,6 +48,8 @@ pub fn raw_changes_for(Action, Value?, Value?) -> Array[FieldChange]
 
 pub async fn read_ledger_file(String) -> Result[LoadedLedger, FileStoreError]
 
+pub fn replay_entity(Array[AuditEvent], String, String) -> ReplayResult
+
 pub async fn save_ledger_file(String, Ledger) -> Result[Unit, FileStoreError]
 
 pub fn sha256_hex(String) -> String
@@ -166,6 +168,7 @@ pub fn Ledger::history(Self, String, String) -> Array[AuditEvent]
 pub fn Ledger::new() -> Self
 pub fn Ledger::query(Self, AuditQuery) -> Result[QueryPage, QueryError]
 pub fn Ledger::record_count(Self) -> Int32
+pub fn Ledger::replay(Self, String, String) -> ReplayResult
 pub fn Ledger::to_jsonl(Self) -> String
 pub fn Ledger::verify(Self) -> Result[VerifySummary, VerifyError]
 
@@ -208,6 +211,42 @@ pub(all) struct QueryPage {
   limit : Int32?
   events : Array[AuditEvent]
 }
+
+#derive(Eq, @debug.Debug)
+pub(all) struct ReplayIssue {
+  kind : ReplayIssueKind
+  seq : Int32
+  path : String
+  message : String
+  expected : Value?
+  actual : Value?
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum ReplayIssueKind {
+  MissingCreate
+  EventAfterDelete
+  MissingValue
+  UnknownBefore
+  Conflict
+  AddConflict
+  RemoveConflict
+}
+pub fn ReplayIssueKind::code(Self) -> String
+
+#derive(Eq, @debug.Debug)
+pub(all) struct ReplayResult {
+  entity_type : String
+  entity_id : String
+  known_fields : Map[String, Value]
+  unknown_paths : Array[String]
+  deleted : Bool
+  issues : Array[ReplayIssue]
+  events_applied : Int32
+}
+pub fn ReplayResult::has_conflicts(Self) -> Bool
+pub fn ReplayResult::has_issues(Self) -> Bool
+pub fn ReplayResult::known_value(Self, String) -> Value?
 
 #derive(Eq, @debug.Debug)
 pub(all) enum Value {

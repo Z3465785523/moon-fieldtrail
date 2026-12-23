@@ -1,0 +1,474 @@
+///|
+/// Kind of inconsistency or lossy condition encountered while replaying.
+#derive(Eq, Debug)
+pub(all) enum ReplayIssueKind {
+  MissingCreate
+  EventAfterDelete
+  MissingValue
+  UnknownBefore
+  Conflict
+  AddConflict
+  RemoveConflict
+}
+
+///|
+pub fn ReplayIssueKind::code(self : ReplayIssueKind) -> String {
+  match self {
+    MissingCreate => "MISSING_CREATE"
+    EventAfterDelete => "EVENT_AFTER_DELETE"
+    MissingValue => "MISSING_VALUE"
+    UnknownBefore => "UNKNOWN_BEFORE"
+    Conflict => "CONFLICT"
+    AddConflict => "ADD_CONFLICT"
+    RemoveConflict => "REMOVE_CONFLICT"
+  }
+}
+
+///|
+/// One replay problem with the event sequence number and field path involved.
+#derive(Eq, Debug)
+pub(all) struct ReplayIssue {
+  kind : ReplayIssueKind
+  seq : Int32
+  path : String
+  message : String
+  expected : Value?
+  actual : Value?
+}
+
+///|
+/// Result of replaying one entity's events. Known leaves are keyed by stable
+/// FieldTrail paths; unknown paths are sorted and deduplicated.
+#derive(Eq, Debug)
+pub(all) struct ReplayResult {
+  entity_type : String
+  entity_id : String
+  known_fields : Map[String, Value]
+  unknown_paths : Array[String]
+  deleted : Bool
+  issues : Array[ReplayIssue]
+  events_applied : Int32
+}
+
+///|
+pub fn ReplayResult::known_value(self : ReplayResult, path : String) -> Value? {
+  replay_known_value_at(self.known_fields, path)
+}
+
+///|
+pub fn ReplayResult::has_issues(self : ReplayResult) -> Bool {
+  !self.issues.is_empty()
+}
+
+///|
+pub fn ReplayResult::has_conflicts(self : ReplayResult) -> Bool {
+  for issue in self.issues {
+    match issue.kind {
+      Conflict | AddConflict | RemoveConflict => return true
+      _ => ()
+    }
+  }
+  false
+}
+
+///|
+priv struct ReplayState {
+  known : Map[String, Value]
+  unknown : Map[String, Unit]
+  issues : Array[ReplayIssue]
+  mut created : Bool
+  mut deleted : Bool
+  mut events_applied : Int32
+}
+
+///|
+fn replay_new_state() -> ReplayState {
+  {
+    known: Map([]),
+    unknown: Map([]),
+    issues: [],
+    created: false,
+    deleted: false,
+    events_applied: 0,
+  }
+}
+
+///|
+fn replay_path_within(path : String, prefix : String) -> Bool {
+  path == prefix || path.has_prefix(prefix + ".")
+}
+
+///|
+fn replay_has_known_subtree(
+  known : Map[String, Value],
+  prefix : String,
+) -> Bool {
+  for key, _ in known {
+    if replay_path_within(key, prefix) {
+      return true
+    }
+  }
+  false
+}
+
+///|
+fn replay_has_unknown_subtree(
+  unknown : Map[String, Unit],
+  prefix : String,
+) -> Bool {
+  for key, _ in unknown {
+    if replay_path_within(key, prefix) {
+      return true
+    }
+  }
+  false
+}
+
+///|
+fn replay_is_unknown(unknown : Map[String, Unit], path : String) -> Bool {
+  for key, _ in unknown {
+    if replay_path_within(path, key) {
+      return true
+    }
+  }
+  false
+}
+
+///|
+fn replay_remove_known_subtree(
+  known : Map[String, Value],
+  prefix : String,
+) -> Unit {
+  let keys : Array[String] = []
+  for key, _ in known {
+    if replay_path_within(key, prefix) {
+      keys.push(key)
+    }
+  }
+  for key in keys {
+    known.remove(key)
+  }
+}
+
+///|
+fn replay_remove_unknown_subtree(
+  unknown : Map[String, Unit],
+  prefix : String,
+) -> Unit {
+  let keys : Array[String] = []
+  for key, _ in unknown {
+    if replay_path_within(key, prefix) {
+      keys.push(key)
+    }
+  }
+  for key in keys {
+    unknown.remove(key)
+  }
+}
+
+///|
+fn replay_flatten_into(
+  path : String,
+  value : Value,
+  known : Map[String, Value],
+) -> Unit {
+  match value {
+    ObjVal(fields) =>
+      if fields.is_empty() {
+        known.set(path, clone_value(value))
+      } else {
+        for key, child in fields {
+          replay_flatten_into(append_path(path, key), child, known)
+        }
+      }
+    _ => known.set(path, clone_value(value))
+  }
+}
+
+///|
+fn replay_set_known(state : ReplayState, path : String, value : Value) -> Unit {
+  replay_remove_known_subtree(state.known, path)
+  replay_remove_unknown_subtree(state.unknown, path)
+  replay_flatten_into(path, value, state.known)
+}
+
+///|
+fn replay_mark_unknown(state : ReplayState, path : String) -> Unit {
+  replay_remove_known_subtree(state.known, path)
+  replay_remove_unknown_subtree(state.unknown, path)
+  state.unknown.set(path, ())
+}
+
+///|
+fn replay_insert_nested(
+  tree : Map[String, Value],
+  segments : Array[String],
+  index : Int32,
+  value : Value,
+) -> Unit {
+  let key = segments[index]
+  if index + 1 == segments.length() {
+    tree.set(key, value)
+  } else {
+    let child : Map[String, Value] = match tree.get(key) {
+      Some(ObjVal(existing)) => existing
+      _ => {
+        let created : Map[String, Value] = Map([])
+        tree.set(key, ObjVal(created))
+        created
+      }
+    }
+    replay_insert_nested(child, segments, index + 1, value)
+  }
+}
+
+///|
+fn replay_known_value_at(known : Map[String, Value], path : String) -> Value? {
+  match known.get(path) {
+    Some(value) => Some(clone_value(value))
+    None => {
+      if !replay_has_known_subtree(known, path) {
+        return None
+      }
+      let prefix_segments = match split_path(path) {
+        Some(segments) => segments
+        None => return None
+      }
+      let root : Map[String, Value] = Map([])
+      for key, value in known {
+        if key != path && replay_path_within(key, path) {
+          match split_path(key) {
+            Some(segments) =>
+              if segments.length() > prefix_segments.length() {
+                replay_insert_nested(
+                  root,
+                  segments,
+                  prefix_segments.length(),
+                  clone_value(value),
+                )
+              }
+            None => ()
+          }
+        }
+      }
+      Some(ObjVal(root))
+    }
+  }
+}
+
+///|
+fn replay_add_issue(
+  state : ReplayState,
+  kind : ReplayIssueKind,
+  seq : Int32,
+  path : String,
+  message : String,
+  expected : Value?,
+  actual : Value?,
+) -> Unit {
+  state.issues.push({ kind, seq, path, message, expected, actual, })
+}
+
+///|
+fn replay_apply_added(
+  state : ReplayState,
+  seq : Int32,
+  path : String,
+  value : Value,
+) -> Unit {
+  match replay_known_value_at(state.known, path) {
+    Some(existing) =>
+      if existing != value {
+        replay_add_issue(
+          state,
+          AddConflict,
+          seq,
+          path,
+          "added value conflicts with current known value",
+          Some(existing),
+          Some(clone_value(value)),
+        )
+      }
+    None => ()
+  }
+  replay_set_known(state, path, value)
+}
+
+///|
+fn replay_apply_removed(
+  state : ReplayState,
+  seq : Int32,
+  path : String,
+  value : Value,
+) -> Unit {
+  match replay_known_value_at(state.known, path) {
+    Some(current) =>
+      if current != value {
+        replay_add_issue(
+          state,
+          RemoveConflict,
+          seq,
+          path,
+          "removed value does not match current known value",
+          Some(clone_value(value)),
+          Some(current),
+        )
+      }
+    None =>
+      if !replay_has_known_subtree(state.known, path) &&
+        !replay_is_unknown(state.unknown, path) &&
+        !replay_has_unknown_subtree(state.unknown, path) {
+        replay_add_issue(
+          state,
+          MissingValue,
+          seq,
+          path,
+          "removed path is not present in the replayed state",
+          None,
+          None,
+        )
+      }
+  }
+  replay_remove_known_subtree(state.known, path)
+  replay_remove_unknown_subtree(state.unknown, path)
+}
+
+///|
+fn replay_apply_changed(
+  state : ReplayState,
+  seq : Int32,
+  path : String,
+  before : Value,
+  after : Value,
+) -> Unit {
+  match replay_known_value_at(state.known, path) {
+    Some(current) =>
+      if current == before {
+        replay_set_known(state, path, after)
+      } else {
+        replay_add_issue(
+          state,
+          Conflict,
+          seq,
+          path,
+          "changed before value does not match current known value",
+          Some(clone_value(before)),
+          Some(current),
+        )
+      }
+    None =>
+      if replay_is_unknown(state.unknown, path) ||
+        replay_has_unknown_subtree(state.unknown, path) {
+        replay_add_issue(
+          state,
+          UnknownBefore,
+          seq,
+          path,
+          "changed path was unknown before; adopting after value",
+          Some(clone_value(before)),
+          None,
+        )
+        replay_set_known(state, path, after)
+      } else {
+        replay_add_issue(
+          state,
+          MissingValue,
+          seq,
+          path,
+          "changed path has no prior known value; adopting after value",
+          Some(clone_value(before)),
+          None,
+        )
+        replay_set_known(state, path, after)
+      }
+  }
+}
+
+///|
+fn replay_apply_change(
+  state : ReplayState,
+  seq : Int32,
+  change : FieldChange,
+) -> Unit {
+  match change {
+    Added(path, value) => replay_apply_added(state, seq, path, value)
+    Removed(path, value) => replay_apply_removed(state, seq, path, value)
+    Changed(path, before, after) =>
+      replay_apply_changed(state, seq, path, before, after)
+    Redacted(path) => replay_mark_unknown(state, path)
+  }
+}
+
+///|
+/// Replay the matching entity's events in input order. Only events with both
+/// matching entity_type and entity_id are considered; other entities are
+/// ignored. Redacted paths are never reconstructed from earlier known values.
+pub fn replay_entity(
+  events : Array[AuditEvent],
+  entity_type : String,
+  entity_id : String,
+) -> ReplayResult {
+  let state = replay_new_state()
+  for event in events {
+    if event.entity_type != entity_type || event.entity_id != entity_id {
+      continue
+    }
+    state.events_applied += 1
+    if state.deleted {
+      replay_add_issue(
+        state,
+        EventAfterDelete,
+        event.seq,
+        "",
+        "event appears after the entity was deleted",
+        None,
+        None,
+      )
+      continue
+    }
+    if event.action == Create {
+      state.created = true
+    } else if !state.created {
+      replay_add_issue(
+        state,
+        MissingCreate,
+        event.seq,
+        "",
+        "event appears before any create event for this entity",
+        None,
+        None,
+      )
+    }
+    for change in event.changes {
+      replay_apply_change(state, event.seq, change)
+    }
+    if event.action == Delete {
+      state.deleted = true
+    }
+  }
+  let unknown_paths : Array[String] = []
+  for path, _ in state.unknown {
+    unknown_paths.push(path)
+  }
+  unknown_paths.sort_by(fn(a, b) { a.lexical_compare(b) })
+  {
+    entity_type,
+    entity_id,
+    known_fields: state.known,
+    unknown_paths,
+    deleted: state.deleted,
+    issues: state.issues,
+    events_applied: state.events_applied,
+  }
+}
+
+///|
+/// Read-only replay over a ledger. The ledger, its sequence state and its
+/// verification result are not modified.
+pub fn Ledger::replay(
+  self : Ledger,
+  entity_type : String,
+  entity_id : String,
+) -> ReplayResult {
+  replay_entity(self.events(), entity_type, entity_id)
+}

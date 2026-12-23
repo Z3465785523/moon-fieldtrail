@@ -4,7 +4,7 @@
 
 FieldTrail 比较业务记录修改前后的值，按策略决定哪些字段可以保留原值，未授权字段一律默认脱敏，最后生成带 SHA-256 哈希链的审计事件。
 
-> 当前状态：v0.1 早期开发阶段。核心库、端到端演示、JSONL 文件存储/校验 CLI 以及库级查询与分页已能运行并通过测试；“后续计划”中的分段检查点、状态重放、报告等还不是已完成功能。
+> 当前状态：v0.1 早期开发阶段。核心库、端到端演示、JSONL 文件存储/校验 CLI、库级查询与分页以及状态重建（replay）已能运行并通过测试；“后续计划”中的分段检查点、CLI 重放、报告等还不是已完成功能。
 
 ## 现在能做什么
 
@@ -18,6 +18,7 @@ FieldTrail 比较业务记录修改前后的值，按策略决定哪些字段可
 - JSONL 文件存储：读取文件并严格解码、校验整条链；保存规范 JSONL；对已验证账本安全追加（同目录临时文件 + rename，拒绝在损坏链上追加，无变化为空操作）；空文件是合法空账本，存储为单写者模型。
 - 校验 CLI：`moon run cmd/main -- verify <path>` 只读校验 JSONL 文件，区分合法、格式/行错误、哈希链错误和 I/O/用法错误，并返回明确退出码。
 - 结构化查询与分页：按实体类型/ID、操作者、动作、序号闭区间和字段路径模式（`*`/`**`）以 AND 组合过滤，支持 `offset`/`limit` 分页、`total_matched` 分页前计数、递归深拷贝和可读 `QueryError`。
+- 状态重建（replay）：按实体重放已验证事件，返回已知字段、脱敏未知路径、已删除状态和冲突/问题列表；未知值不会被猜测，结果与账本隔离。
 - 追加式账本：连续序号、前序哈希、历史查询、头哈希和完整性校验。
 - 完整性校验：能发现局部改值、篡改元数据、改哈希、删除记录、调换顺序、断号等不一致。
 - 可运行演示：`moon run cmd/main` 展示允许字段明文、敏感字段脱敏、正常链校验通过、篡改被检出。
@@ -33,10 +34,10 @@ moon run cmd/main
 moon run cmd/main -- help
 ```
 
-当前测试结果（原有 101 个 + 新增深拷贝回归测试 9 个）：
+当前测试结果（原有 110 个 + 新增状态重建测试 20 个）：
 
 ```text
-Total tests: 110, passed: 110, failed: 0.
+Total tests: 130, passed: 130, failed: 0.
 ```
 
 演示会创建一个 `User` 更新审计事件：`email`、`profile.level`、`status` 按白名单保留新旧值，`phone`、`profile.note` 默认脱敏。它会打印完整 JSONL 事件、校验成功结果，以及篡改 `actor` 后检出的 `HASH_MISMATCH`。
@@ -170,6 +171,33 @@ let page2 = @fieldtrail.query_events(events, query).unwrap()
 
 结果 `QueryPage` 包含 `total_matched`（满足过滤条件的事件总数，分页之前计数）、实际使用的 `offset`/`limit` 和分页后的 `events`。结果保持输入/账本中的顺序，不重新排序；`offset` 超过总数时返回空 `events` 且 `total_matched` 仍正确；`limit` 超出剩余数量时自然截断。查询只读，不修改账本、序号或头哈希；返回的事件数组、事件 `changes` 以及嵌套的 `ArrVal`/`ObjVal` 都是递归深拷贝，修改查询结果不影响原账本或输入 `events`。`Ledger::events()`、`history(...)`、`Ledger::from_events(...)`、`Ledger::append`/`append_redacted`、`draft_event`、`with_computed_hash`、`decode_event` 与 `append_to_file` 的公开事件边界也会做递归深拷贝，账本内部记录不与调用者共享可变 `Value` 引用。`query_events` 不替代 `verify`，它按调用者提供的已有序事件过滤，不“修复”无效链。非法 offset、limit、seq 范围或路径模式会返回带 `message()` 的 `QueryError` 变体，不会 panic。
 
+## 状态重建（replay）
+
+对已验证且按序号排列的事件数组，可以按实体重建当前可确定的字段状态：
+
+```moonbit
+let result = @fieldtrail.replay_entity(events, "User", "u-1")
+let from_ledger = ledger.replay("User", "u-1")
+let level = result.known_value("profile.level")
+let unknown = result.unknown_paths
+let deleted = result.deleted
+let issues = result.issues
+let applied = result.events_applied
+```
+
+`ReplayResult` 包含 `entity_type`、`entity_id`、`known_fields`、`unknown_paths`、`deleted`、`issues`、`events_applied`，并提供 `known_value(path)`、`has_issues()`、`has_conflicts()`。`ReplayIssue` 带 `kind`、`seq`、`path`、`message`、`expected`、`actual`，错误类别包括 `MISSING_CREATE`、`EVENT_AFTER_DELETE`、`MISSING_VALUE`、`UNKNOWN_BEFORE`、`CONFLICT`、`ADD_CONFLICT`、`REMOVE_CONFLICT`。
+
+语义约定：
+
+- 只处理 `entity_type` 与 `entity_id` 同时匹配的事件，其他实体完全忽略；全局 `seq` 不在本实体事件间连续是正常的。`Ledger::replay` 与自由函数 `replay_entity` 结果一致。自由函数假设调用者传入已排序、已验证的事件，不替代 `verify`。
+- 已知字段使用稳定的 FieldTrail 路径：非空 `ObjVal` 会递归展平为带转义字段名的叶路径（如 `profile.level`、`profile.name`），因此先 `Added("profile", ObjVal(...))` 再 `Changed("profile.level", ...)` 会正常匹配，不会出现假冲突。空 `ObjVal` 作为整体值保存；`ArrVal`、标量、`Null`、空字符串、`0`、`false` 都按整体值保留，数组不按索引拆分。`known_value(path)` 可读取叶路径，也可从已知子树重建对象值（只包含已知字段，不包含 `unknown_paths` 中的未知分支）。
+- `Added` 设置/整体替换路径（对象会展开并清理旧子树）；与已有已知值不同会记录 `ADD_CONFLICT` 并采用新值。`Removed` 移除路径及其子树；不再处于未知列表；若与已知值不一致记录 `REMOVE_CONFLICT`，对不存在路径记录 `MISSING_VALUE`。
+- `Changed` 在当前已知值等于 `before` 时更新为 `after`；不相等时记录 `CONFLICT`（带 `seq`、`path`、`expected`/`actual`）并保留原已知值，不静默覆盖。当前路径未知时记录 `UNKNOWN_BEFORE` 并采用显式给出的 `after`；从未记录过时记录 `MISSING_VALUE` 并采用 `after`。
+- `Redacted(path)` 立即清除该路径及子树的已知值并标记为未知；此前即使已知明文也不会保留，后续读取为 `None`。未知路径列表按字典序排序并去重；未知路径之后被显式 `Changed` 会变为已知并记录 `UNKNOWN_BEFORE`，被 `Removed` 后不再未知。
+- 没有 CREATE 事件就出现 UPDATE/DELETE 会记录 `MISSING_CREATE`；仅删除不存在的实体也会记录问题并标记删除。DELETE 后 `deleted = true`，后续同实体事件记录 `EVENT_AFTER_DELETE` 且不再应用变化，不会静默复活。
+- `events_applied` 统计匹配该实体并已处理的事件数（包括删除后产生问题的事件）。
+- 查询/重放只读：不修改输入事件或账本，不重算/改写哈希，不写文件；结果中的 known 值、嵌套数组/对象和各类列表都是独立副本，修改结果不会污染源事件或账本。
+
 ## 脱敏规则
 
 - 一个字段路径没有任何规则匹配时，默认 **Redact（脱敏）**。
@@ -220,6 +248,7 @@ moon-fieldtrail/
 │  ├─ digest.mbt           # SHA-256
 │  ├─ ledger.mbt           # 追加式账本与历史查询
 │  ├─ query.mbt            # 结构化查询与分页
+│  ├─ replay.mbt           # 状态重建、未知路径与冲突报告
 │  ├─ verify.mbt           # 哈希链完整性校验
 │  └─ *_test.mbt           # 黑盒单元/集成测试
 ├─ cmd/main/main.mbt       # 内存演示与 verify 校验 CLI
@@ -231,7 +260,7 @@ moon-fieldtrail/
 
 ## 后续计划（尚未实现）
 
-持久化 JSONL 分段和检查点、状态重放（明确标记脱敏字段为未知）、Markdown 审计报告、更多 CLI 子命令、更系统的对抗测试与文档。这些是后续工作，不是当前已完成能力。W1 已完成事件解码与 JSONL 读回，W2 已完成单文件 JSONL 读取/保存/安全追加与 `verify <path>` 校验 CLI，W3 已完成库级结构化查询与分页（`AuditQuery`/`query_events`/`Ledger::query`）；分段检查点、状态重放、CLI 查询过滤和报告仍未实现。
+持久化 JSONL 分段和检查点、Markdown 审计报告、更多 CLI 子命令（包括 CLI 查询/重放）、更系统的对抗测试与文档。这些是后续工作，不是当前已完成能力。W1 已完成事件解码与 JSONL 读回，W2 已完成单文件 JSONL 读取/保存/安全追加与 `verify <path>` 校验 CLI，W3 已完成库级结构化查询与分页（`AuditQuery`/`query_events`/`Ledger::query`），W4 已完成库级状态重建（`replay_entity`/`Ledger::replay`，显式未知与冲突报告）；分段检查点、CLI 重放、报告和检查点仍未实现。
 
 ## CI 与工具链
 
@@ -242,7 +271,7 @@ CI 通过仓库根目录的 `.moonbit-toolchain` 固定 MoonBit 工具链版本�
 ## 许可证与依赖
 
 - 项目许可证：Apache-2.0，见 `LICENSE`。
-- 第三方依赖：`gmlewis/sha256@0.18.3`，Apache-2.0，在 `moon.mod` 中声明；传递依赖为 `gmlewis/base64`。W2/W3 未引入新的第三方依赖。
+- 第三方依赖：`gmlewis/sha256@0.18.3`，Apache-2.0，在 `moon.mod` 中声明；传递依赖为 `gmlewis/base64`。W2/W3/W4 未引入新的第三方依赖。
 - 使用 MoonBit 工具链与标准库（包括 `moonbitlang/core/async/fs`、`moonbitlang/core/async`、`moonbitlang/core/env` 等）完成 UTF-8 编码、文件 I/O、缓冲区和测试。
 - 没有复制其他审计类开源项目的源代码。
 
