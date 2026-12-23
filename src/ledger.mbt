@@ -111,7 +111,7 @@ fn append_redacted_changes(
   self.items.push(event)
   self.next_seq += 1
   self.head = event.hash
-  Some(event)
+  Some(clone_event(event))
 }
 
 ///|
@@ -145,7 +145,7 @@ pub fn Ledger::append_redacted(
 ///|
 /// Defensive copy of records in append order.
 pub fn Ledger::events(self : Ledger) -> Array[AuditEvent] {
-  self.items.copy()
+  clone_events(self.items)
 }
 
 ///|
@@ -168,7 +168,7 @@ pub fn history(
   let result : Array[AuditEvent] = []
   for event in events {
     if event.entity_type == entity_type && event.entity_id == entity_id {
-      result.push(event)
+      result.push(clone_event(event))
     }
   }
   result

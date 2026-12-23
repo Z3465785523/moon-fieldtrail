@@ -64,7 +64,7 @@ pub fn AuditQuery::new() -> AuditQuery {
 
 ///|
 /// One filtered, paginated result. `total_matched` is counted before
-/// pagination; `events` contains fresh event/change copies in input order.
+/// pagination; `events` contains recursively deep-copied events in input order.
 #derive(Eq, Debug)
 pub(all) struct QueryPage {
   total_matched : Int32
@@ -177,8 +177,7 @@ pub fn query_events(
     None => {
       let mut index = offset
       while index < total_matched {
-        let event = matched[index]
-        page.push({ ..event, changes: event.changes.copy(), })
+        page.push(clone_event(matched[index]))
         index += 1
       }
     }
@@ -186,8 +185,7 @@ pub fn query_events(
       let mut index = offset
       let mut taken = 0
       while index < total_matched && taken < limit {
-        let event = matched[index]
-        page.push({ ..event, changes: event.changes.copy(), })
+        page.push(clone_event(matched[index]))
         index += 1
         taken += 1
       }

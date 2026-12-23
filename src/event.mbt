@@ -62,7 +62,7 @@ pub fn draft_event(
     entity_type: meta.entity_type,
     entity_id: meta.entity_id,
     reason: meta.reason,
-    changes: changes.copy(),
+    changes: clone_changes(changes),
     prev_hash,
     hash: "",
   }

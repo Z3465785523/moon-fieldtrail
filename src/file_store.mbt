@@ -57,7 +57,7 @@ fn ledger_from_verified_events(events : Array[AuditEvent]) -> Ledger {
   } else {
     events[events.length() - 1].hash
   }
-  { items: events.copy(), next_seq: events.length() + 1, head, }
+  { items: clone_events(events), next_seq: events.length() + 1, head, }
 }
 
 ///|
@@ -189,7 +189,7 @@ pub async fn append_to_file(
     Some(event) => {
       let events = ledger.events()
       match write_text_atomic(path, events_to_jsonl(events)) {
-        Ok(_) => Ok(Some(event))
+        Ok(_) => Ok(Some(clone_event(event)))
         Err(error) => Err(error)
       }
     }

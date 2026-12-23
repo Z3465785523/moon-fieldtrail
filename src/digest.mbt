@@ -17,5 +17,5 @@ pub fn compute_event_hash(event : AuditEvent) -> String {
 ///|
 /// Return a copy of the event whose hash matches its canonical payload.
 pub fn with_computed_hash(event : AuditEvent) -> AuditEvent {
-  { ..event, hash: compute_event_hash(event), }
+  { ..clone_event(event), hash: compute_event_hash(event), }
 }

@@ -403,19 +403,21 @@ pub fn decode_event(value : Value) -> Result[AuditEvent, EventDecodeError] {
     Ok(found) => found
     Err(error) => return Err(error)
   }
-  Ok({
-    version,
-    seq,
-    occurred_at,
-    actor,
-    action,
-    entity_type,
-    entity_id,
-    reason,
-    changes,
-    prev_hash,
-    hash,
-  })
+  Ok(
+    clone_event({
+      version,
+      seq,
+      occurred_at,
+      actor,
+      action,
+      entity_type,
+      entity_id,
+      reason,
+      changes,
+      prev_hash,
+      hash,
+    }),
+  )
 }
 
 ///|

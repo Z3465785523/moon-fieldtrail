@@ -17,7 +17,7 @@ FieldTrail 比较业务记录修改前后的值，按策略决定哪些字段可
 - 事件解码与 JSONL 读回：把规范事件 JSON 或 JSONL 严格还原为 `AuditEvent`，校验字段结构并保留带行号/偏移的错误；可与 `verify` 组合校验已保存记录。
 - JSONL 文件存储：读取文件并严格解码、校验整条链；保存规范 JSONL；对已验证账本安全追加（同目录临时文件 + rename，拒绝在损坏链上追加，无变化为空操作）；空文件是合法空账本，存储为单写者模型。
 - 校验 CLI：`moon run cmd/main -- verify <path>` 只读校验 JSONL 文件，区分合法、格式/行错误、哈希链错误和 I/O/用法错误，并返回明确退出码。
-- 结构化查询与分页：按实体类型/ID、操作者、动作、序号闭区间和字段路径模式（`*`/`**`）以 AND 组合过滤，支持 `offset`/`limit` 分页、`total_matched` 分页前计数、防御性副本和可读 `QueryError`。
+- 结构化查询与分页：按实体类型/ID、操作者、动作、序号闭区间和字段路径模式（`*`/`**`）以 AND 组合过滤，支持 `offset`/`limit` 分页、`total_matched` 分页前计数、递归深拷贝和可读 `QueryError`。
 - 追加式账本：连续序号、前序哈希、历史查询、头哈希和完整性校验。
 - 完整性校验：能发现局部改值、篡改元数据、改哈希、删除记录、调换顺序、断号等不一致。
 - 可运行演示：`moon run cmd/main` 展示允许字段明文、敏感字段脱敏、正常链校验通过、篡改被检出。
@@ -33,10 +33,10 @@ moon run cmd/main
 moon run cmd/main -- help
 ```
 
-当前测试结果（原有 83 个 + 新增查询测试 18 个）：
+当前测试结果（原有 101 个 + 新增深拷贝回归测试 9 个）：
 
 ```text
-Total tests: 101, passed: 101, failed: 0.
+Total tests: 110, passed: 110, failed: 0.
 ```
 
 演示会创建一个 `User` 更新审计事件：`email`、`profile.level`、`status` 按白名单保留新旧值，`phone`、`profile.note` 默认脱敏。它会打印完整 JSONL 事件、校验成功结果，以及篡改 `actor` 后检出的 `HASH_MISMATCH`。
@@ -168,7 +168,7 @@ let page2 = @fieldtrail.query_events(events, query).unwrap()
 - `path_pattern`：复用 `path_matches` 的 `*`/`**` 语义，只保留至少有一条 `FieldChange` 路径匹配的事件；`Redacted(path)` 也参与匹配，空 `changes` 的事件不会匹配任何非空模式。返回事件保留完整原始 `changes` 和全部元数据，不会只截取匹配的变化。非法路径模式（如空串、空段、悬空转义）返回 `QueryError::InvalidPathPattern`。
 - `offset`：默认 0，必须 `>= 0`；`limit`：`None` 表示不限制，`Some(n)` 要求 `n > 0`。
 
-结果 `QueryPage` 包含 `total_matched`（满足过滤条件的事件总数，分页之前计数）、实际使用的 `offset`/`limit` 和分页后的 `events`。结果保持输入/账本中的顺序，不重新排序；`offset` 超过总数时返回空 `events` 且 `total_matched` 仍正确；`limit` 超出剩余数量时自然截断。查询只读，不修改账本、序号或头哈希；返回的事件数组及事件 `changes` 都是防御性副本，修改查询结果不影响原账本。`query_events` 不替代 `verify`，它按调用者提供的已有序事件过滤，不“修复”无效链。非法 offset、limit、seq 范围或路径模式会返回带 `message()` 的 `QueryError` 变体，不会 panic。
+结果 `QueryPage` 包含 `total_matched`（满足过滤条件的事件总数，分页之前计数）、实际使用的 `offset`/`limit` 和分页后的 `events`。结果保持输入/账本中的顺序，不重新排序；`offset` 超过总数时返回空 `events` 且 `total_matched` 仍正确；`limit` 超出剩余数量时自然截断。查询只读，不修改账本、序号或头哈希；返回的事件数组、事件 `changes` 以及嵌套的 `ArrVal`/`ObjVal` 都是递归深拷贝，修改查询结果不影响原账本或输入 `events`。`Ledger::events()`、`history(...)`、`Ledger::from_events(...)`、`Ledger::append`/`append_redacted`、`draft_event`、`with_computed_hash`、`decode_event` 与 `append_to_file` 的公开事件边界也会做递归深拷贝，账本内部记录不与调用者共享可变 `Value` 引用。`query_events` 不替代 `verify`，它按调用者提供的已有序事件过滤，不“修复”无效链。非法 offset、limit、seq 范围或路径模式会返回带 `message()` 的 `QueryError` 变体，不会 panic。
 
 ## 脱敏规则
 
