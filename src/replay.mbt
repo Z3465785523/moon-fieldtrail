@@ -225,6 +225,51 @@ fn replay_ensure_known_ancestors(state : ReplayState, path : String) -> Unit {
 }
 
 ///|
+fn replay_atomic_ancestor(
+  state : ReplayState,
+  path : String,
+) -> (String, Value)? {
+  match split_path(path) {
+    Some(segments) => {
+      let mut prefix = ""
+      for index in 0..<(segments.length() - 1) {
+        prefix = append_path(prefix, segments[index])
+        match state.known.get(prefix) {
+          Some(value) => return Some((prefix, clone_value(value)))
+          None => ()
+        }
+      }
+      None
+    }
+    None => None
+  }
+}
+
+///|
+fn replay_reject_atomic_ancestor(
+  state : ReplayState,
+  seq : Int32,
+  path : String,
+  kind : ReplayIssueKind,
+) -> Bool {
+  match replay_atomic_ancestor(state, path) {
+    Some((ancestor, value)) => {
+      replay_add_issue(
+        state,
+        kind,
+        seq,
+        path,
+        "known ancestor is a non-object value: " + ancestor,
+        Some(value),
+        None,
+      )
+      true
+    }
+    None => false
+  }
+}
+
+///|
 fn replay_flatten_into(
   state : ReplayState,
   path : String,
@@ -384,6 +429,9 @@ fn replay_apply_added(
   path : String,
   value : Value,
 ) -> Unit {
+  if replay_reject_atomic_ancestor(state, seq, path, AddConflict) {
+    return
+  }
   match replay_known_value_at(state.known, state.known_objects, path) {
     Some(existing) =>
       if existing != value {
@@ -450,6 +498,9 @@ fn replay_apply_changed(
   before : Value,
   after : Value,
 ) -> Unit {
+  if replay_reject_atomic_ancestor(state, seq, path, Conflict) {
+    return
+  }
   match replay_known_value_at(state.known, state.known_objects, path) {
     Some(current) =>
       if current == before {

@@ -806,3 +806,212 @@ test "empty object with redacted branch reports known projection and unknown sep
   assert_eq(projected.known_fields.length(), 0)
   assert_eq(projected.issues, [])
 }
+
+///|
+fn rp_test_path_within(path : String, prefix : String) -> Bool {
+  path == prefix || path.has_prefix(prefix + ".")
+}
+
+///|
+fn rp_assert_state_consistent(result : @src.ReplayResult) -> Unit raise {
+  for path, value in result.known_fields {
+    match value {
+      @src.ObjVal(_) => fail("known_fields must not contain object values")
+      _ => ()
+    }
+    for object_path in result.known_object_paths {
+      assert_true(path != object_path)
+      assert_true(!rp_test_path_within(object_path, path))
+    }
+    for other, _ in result.known_fields {
+      assert_true(other == path || !rp_test_path_within(other, path))
+    }
+  }
+}
+
+///|
+test "Added child under known scalar ancestor reports AddConflict and preserves scalar" {
+  let events = [
+    rp_event(1, @src.Create, "User", "u-1", [@src.Added("x", @src.IntVal(1L))]),
+    rp_event(2, @src.Update, "User", "u-1", [@src.Added("x.y", @src.IntVal(2L))]),
+  ]
+  let result = @src.replay_entity(events, "User", "u-1")
+  assert_true(result.has_conflicts())
+  assert_eq(result.known_value("x"), Some(@src.IntVal(1L)))
+  assert_eq(result.known_value("x.y"), None)
+  assert_eq(result.known_fields.length(), 1)
+  assert_eq(result.known_fields.get("x"), Some(@src.IntVal(1L)))
+  assert_true(!result.known_fields.contains("x.y"))
+  assert_eq(result.known_object_paths, [])
+  assert_eq(result.issues.length(), 1)
+  let issue = result.issues[0]
+  assert_eq(issue.kind, @src.AddConflict)
+  assert_eq(issue.seq, 2)
+  assert_eq(issue.path, "x.y")
+  assert_eq(issue.expected, Some(@src.IntVal(1L)))
+  assert_eq(issue.actual, None)
+  assert_true(issue.message.contains("x"))
+  rp_assert_state_consistent(result)
+}
+
+///|
+test "Added child under array, null, empty string, and false reports conflict" {
+  for
+    ancestor in [
+      @src.ArrVal([@src.IntVal(1L)]),
+      @src.Null,
+      @src.StrVal(""),
+      @src.BoolVal(false),
+    ] {
+    let events = [
+      rp_event(1, @src.Create, "User", "u-1", [@src.Added("x", ancestor)]),
+      rp_event(2, @src.Update, "User", "u-1", [
+        @src.Added("x.y", @src.IntVal(2L)),
+      ]),
+    ]
+    let result = @src.replay_entity(events, "User", "u-1")
+    assert_true(result.has_conflicts())
+    assert_eq(result.known_value("x"), Some(ancestor))
+    assert_eq(result.known_value("x.y"), None)
+    assert_eq(result.known_fields.length(), 1)
+    assert_eq(result.known_object_paths, [])
+    assert_eq(result.issues.length(), 1)
+    assert_eq(result.issues[0].kind, @src.AddConflict)
+    assert_eq(result.issues[0].path, "x.y")
+    rp_assert_state_consistent(result)
+  }
+}
+
+///|
+test "Changed child under known atomic ancestor reports Conflict without writing child" {
+  for
+    ancestor in [
+      @src.IntVal(1L),
+      @src.ArrVal([@src.IntVal(1L)]),
+      @src.Null,
+      @src.StrVal(""),
+      @src.BoolVal(false),
+    ] {
+    let events = [
+      rp_event(1, @src.Create, "User", "u-1", [@src.Added("x", ancestor)]),
+      rp_event(2, @src.Update, "User", "u-1", [
+        @src.Changed("x.y", @src.IntVal(2L), @src.IntVal(3L)),
+      ]),
+    ]
+    let result = @src.replay_entity(events, "User", "u-1")
+    assert_true(result.has_conflicts())
+    assert_eq(result.known_value("x"), Some(ancestor))
+    assert_eq(result.known_value("x.y"), None)
+    assert_eq(result.known_fields.length(), 1)
+    assert_eq(result.known_object_paths, [])
+    assert_eq(result.issues.length(), 1)
+    assert_eq(result.issues[0].kind, @src.Conflict)
+    assert_eq(result.issues[0].path, "x.y")
+    assert_true(!result.issues[0].message.contains("no prior known value"))
+    rp_assert_state_consistent(result)
+  }
+}
+
+///|
+test "deep child paths under a known scalar ancestor all report conflicts and preserve scalar" {
+  let events = [
+    rp_event(1, @src.Create, "User", "u-1", [@src.Added("x", @src.IntVal(1L))]),
+    rp_event(2, @src.Update, "User", "u-1", [
+      @src.Added("x.y.z", @src.IntVal(2L)),
+    ]),
+    rp_event(3, @src.Update, "User", "u-1", [
+      @src.Changed("x.y.z", @src.IntVal(2L), @src.IntVal(3L)),
+    ]),
+    rp_event(4, @src.Update, "User", "u-1", [
+      @src.Added("x.y", @src.ObjVal({ "z": @src.IntVal(4L) })),
+    ]),
+  ]
+  let result = @src.replay_entity(events, "User", "u-1")
+  assert_true(result.has_conflicts())
+  assert_eq(result.known_value("x"), Some(@src.IntVal(1L)))
+  assert_eq(result.known_value("x.y"), None)
+  assert_eq(result.known_value("x.y.z"), None)
+  assert_eq(result.known_fields.length(), 1)
+  assert_eq(result.known_object_paths, [])
+  assert_eq(result.issues.length(), 3)
+  assert_eq(result.issues[0].kind, @src.AddConflict)
+  assert_eq(result.issues[1].kind, @src.Conflict)
+  assert_eq(result.issues[2].kind, @src.AddConflict)
+  assert_eq(result.issues[0].path, "x.y.z")
+  assert_eq(result.issues[1].path, "x.y.z")
+  assert_eq(result.issues[2].path, "x.y")
+  rp_assert_state_consistent(result)
+}
+
+///|
+test "intermediate scalar ancestor inside a known object blocks deeper child write" {
+  let events = [
+    rp_event(1, @src.Create, "User", "u-1", [
+      @src.Added("x", @src.ObjVal({ "a": @src.IntVal(1L) })),
+    ]),
+    rp_event(2, @src.Update, "User", "u-1", [
+      @src.Added("x.a.z", @src.IntVal(2L)),
+    ]),
+  ]
+  let result = @src.replay_entity(events, "User", "u-1")
+  assert_true(result.has_conflicts())
+  assert_eq(result.known_value("x.a"), Some(@src.IntVal(1L)))
+  assert_eq(result.known_value("x.a.z"), None)
+  assert_eq(
+    result.known_value("x"),
+    Some(@src.ObjVal({ "a": @src.IntVal(1L) })),
+  )
+  assert_eq(result.known_fields.length(), 1)
+  assert_eq(result.known_object_paths, ["x"])
+  assert_eq(result.issues.length(), 1)
+  assert_eq(result.issues[0].kind, @src.AddConflict)
+  assert_eq(result.issues[0].path, "x.a.z")
+  rp_assert_state_consistent(result)
+}
+
+///|
+test "normal parent inference, known object child addition, and empty object child addition still work" {
+  let inferred_events = [
+    rp_event(1, @src.Create, "User", "u-1", [@src.Added("x.y", @src.IntVal(2L))]),
+  ]
+  let inferred = @src.replay_entity(inferred_events, "User", "u-1")
+  assert_eq(inferred.known_value("x.y"), Some(@src.IntVal(2L)))
+  assert_eq(
+    inferred.known_value("x"),
+    Some(@src.ObjVal({ "y": @src.IntVal(2L) })),
+  )
+  assert_eq(inferred.known_object_paths, ["x"])
+  assert_eq(inferred.issues, [])
+  rp_assert_state_consistent(inferred)
+  let object_events = [
+    rp_event(1, @src.Create, "User", "u-1", [
+      @src.Added("x", @src.ObjVal({ "a": @src.StrVal("A") })),
+    ]),
+    rp_event(2, @src.Update, "User", "u-1", [@src.Added("x.y", @src.IntVal(2L))]),
+  ]
+  let object_result = @src.replay_entity(object_events, "User", "u-1")
+  assert_eq(object_result.known_value("x.a"), Some(@src.StrVal("A")))
+  assert_eq(object_result.known_value("x.y"), Some(@src.IntVal(2L)))
+  assert_eq(
+    object_result.known_value("x"),
+    Some(@src.ObjVal({ "a": @src.StrVal("A"), "y": @src.IntVal(2L) })),
+  )
+  assert_eq(object_result.known_object_paths, ["x"])
+  assert_eq(object_result.issues, [])
+  rp_assert_state_consistent(object_result)
+  let empty_events = [
+    rp_event(1, @src.Create, "User", "u-1", [
+      @src.Added("x", @src.ObjVal(Map([]))),
+    ]),
+    rp_event(2, @src.Update, "User", "u-1", [@src.Added("x.y", @src.IntVal(2L))]),
+  ]
+  let empty_result = @src.replay_entity(empty_events, "User", "u-1")
+  assert_eq(empty_result.known_value("x.y"), Some(@src.IntVal(2L)))
+  assert_eq(
+    empty_result.known_value("x"),
+    Some(@src.ObjVal({ "y": @src.IntVal(2L) })),
+  )
+  assert_eq(empty_result.known_object_paths, ["x"])
+  assert_eq(empty_result.issues, [])
+  rp_assert_state_consistent(empty_result)
+}
