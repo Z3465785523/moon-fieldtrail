@@ -42,6 +42,8 @@ pub fn parse_json(String) -> Result[Value, JsonError]
 
 pub fn path_matches(String, String) -> Bool
 
+pub fn query_events(Array[AuditEvent], AuditQuery) -> Result[QueryPage, QueryError]
+
 pub fn raw_changes_for(Action, Value?, Value?) -> Array[FieldChange]
 
 pub async fn read_ledger_file(String) -> Result[LoadedLedger, FileStoreError]
@@ -91,6 +93,20 @@ pub(all) struct AuditMeta {
   entity_id : String
   reason : String?
 }
+
+#derive(Eq, @debug.Debug)
+pub(all) struct AuditQuery {
+  entity_type : String?
+  entity_id : String?
+  actor : String?
+  action : Action?
+  min_seq : Int32?
+  max_seq : Int32?
+  path_pattern : String?
+  offset : Int32
+  limit : Int32?
+}
+pub fn AuditQuery::new() -> Self
 
 #derive(Eq, @debug.Debug)
 pub(all) struct EventDecodeError {
@@ -148,6 +164,7 @@ pub fn Ledger::from_events(Array[AuditEvent]) -> Result[Self, VerifyError]
 pub fn Ledger::head_hash(Self) -> String
 pub fn Ledger::history(Self, String, String) -> Array[AuditEvent]
 pub fn Ledger::new() -> Self
+pub fn Ledger::query(Self, AuditQuery) -> Result[QueryPage, QueryError]
 pub fn Ledger::record_count(Self) -> Int32
 pub fn Ledger::to_jsonl(Self) -> String
 pub fn Ledger::verify(Self) -> Result[VerifySummary, VerifyError]
@@ -171,6 +188,25 @@ pub(all) enum PolicyRule {
   Allow
   Redact
   Omit
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum QueryError {
+  InvalidOffset(Int32)
+  InvalidLimit(Int32)
+  InvalidMinSeq(Int32)
+  InvalidMaxSeq(Int32)
+  InvalidSeqRange(Int32, Int32)
+  InvalidPathPattern(String)
+}
+pub fn QueryError::message(Self) -> String
+
+#derive(Eq, @debug.Debug)
+pub(all) struct QueryPage {
+  total_matched : Int32
+  offset : Int32
+  limit : Int32?
+  events : Array[AuditEvent]
 }
 
 #derive(Eq, @debug.Debug)

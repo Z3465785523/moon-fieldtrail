@@ -4,7 +4,7 @@
 
 FieldTrail 比较业务记录修改前后的值，按策略决定哪些字段可以保留原值，未授权字段一律默认脱敏，最后生成带 SHA-256 哈希链的审计事件。
 
-> 当前状态：v0.1 早期开发阶段。核心库、端到端演示和 JSONL 文件存储/校验 CLI 已能运行并通过测试；“后续计划”中的分段检查点、查询、重放、报告等还不是已完成功能。
+> 当前状态：v0.1 早期开发阶段。核心库、端到端演示、JSONL 文件存储/校验 CLI 以及库级查询与分页已能运行并通过测试；“后续计划”中的分段检查点、状态重放、报告等还不是已完成功能。
 
 ## 现在能做什么
 
@@ -17,6 +17,7 @@ FieldTrail 比较业务记录修改前后的值，按策略决定哪些字段可
 - 事件解码与 JSONL 读回：把规范事件 JSON 或 JSONL 严格还原为 `AuditEvent`，校验字段结构并保留带行号/偏移的错误；可与 `verify` 组合校验已保存记录。
 - JSONL 文件存储：读取文件并严格解码、校验整条链；保存规范 JSONL；对已验证账本安全追加（同目录临时文件 + rename，拒绝在损坏链上追加，无变化为空操作）；空文件是合法空账本，存储为单写者模型。
 - 校验 CLI：`moon run cmd/main -- verify <path>` 只读校验 JSONL 文件，区分合法、格式/行错误、哈希链错误和 I/O/用法错误，并返回明确退出码。
+- 结构化查询与分页：按实体类型/ID、操作者、动作、序号闭区间和字段路径模式（`*`/`**`）以 AND 组合过滤，支持 `offset`/`limit` 分页、`total_matched` 分页前计数、防御性副本和可读 `QueryError`。
 - 追加式账本：连续序号、前序哈希、历史查询、头哈希和完整性校验。
 - 完整性校验：能发现局部改值、篡改元数据、改哈希、删除记录、调换顺序、断号等不一致。
 - 可运行演示：`moon run cmd/main` 展示允许字段明文、敏感字段脱敏、正常链校验通过、篡改被检出。
@@ -32,10 +33,10 @@ moon run cmd/main
 moon run cmd/main -- help
 ```
 
-当前测试结果（原有 73 个 + 新增文件存储测试 10 个）：
+当前测试结果（原有 83 个 + 新增查询测试 18 个）：
 
 ```text
-Total tests: 83, passed: 83, failed: 0.
+Total tests: 101, passed: 101, failed: 0.
 ```
 
 演示会创建一个 `User` 更新审计事件：`email`、`profile.level`、`status` 按白名单保留新旧值，`phone`、`profile.note` 默认脱敏。它会打印完整 JSONL 事件、校验成功结果，以及篡改 `actor` 后检出的 `HASH_MISMATCH`。
@@ -139,6 +140,36 @@ moon run cmd/main -- verify "C:\path with spaces\audit.jsonl"
 
 `verify` 输出与退出码约定：合法（包括空账本）输出 `OK records=<记录数> head=<最新哈希>` 并返回 0；JSON 语法/结构/行错误输出 `ERROR code=FORMAT line=<行号> offset=<偏移> message=<原因>` 并返回 1；哈希链校验失败输出 `ERROR code=<VERIFY_CODE> seq=<序号> message=<原因>` 并返回 1；缺参数、多参数、未知命令或文件 I/O 失败输出用法/`ERROR code=IO ...` 并返回 2。`verify` 只读取，不修改文件。
 
+## 查询与分页
+
+`AuditQuery::new()` 返回没有过滤条件、`offset = 0`、`limit = None` 的查询；可通过公开字段或结构更新设置条件：
+
+```moonbit
+let query = {
+  ..@fieldtrail.AuditQuery::new(),
+  actor: Some("cs:li"),
+  action: Some(@fieldtrail.Update),
+  min_seq: Some(1),
+  max_seq: Some(100),
+  path_pattern: Some("profile.**.phone"),
+  offset: 0,
+  limit: Some(20),
+}
+let page = ledger.query(query).unwrap()
+// page.total_matched 是分页前的过滤总数，page.events 是当前页
+let page2 = @fieldtrail.query_events(events, query).unwrap()
+```
+
+支持的过滤条件（全部可选，多个条件之间为 **AND**）：
+
+- `entity_type`、`entity_id`、`actor`：精确字符串匹配，大小写敏感，不做模糊包含。
+- `action`：精确匹配 `Create` / `Update` / `Delete`。
+- `min_seq`、`max_seq`：按事件 `seq` 的闭区间过滤（包含边界）；必须为正整数，且 `min_seq <= max_seq`。
+- `path_pattern`：复用 `path_matches` 的 `*`/`**` 语义，只保留至少有一条 `FieldChange` 路径匹配的事件；`Redacted(path)` 也参与匹配，空 `changes` 的事件不会匹配任何非空模式。返回事件保留完整原始 `changes` 和全部元数据，不会只截取匹配的变化。非法路径模式（如空串、空段、悬空转义）返回 `QueryError::InvalidPathPattern`。
+- `offset`：默认 0，必须 `>= 0`；`limit`：`None` 表示不限制，`Some(n)` 要求 `n > 0`。
+
+结果 `QueryPage` 包含 `total_matched`（满足过滤条件的事件总数，分页之前计数）、实际使用的 `offset`/`limit` 和分页后的 `events`。结果保持输入/账本中的顺序，不重新排序；`offset` 超过总数时返回空 `events` 且 `total_matched` 仍正确；`limit` 超出剩余数量时自然截断。查询只读，不修改账本、序号或头哈希；返回的事件数组及事件 `changes` 都是防御性副本，修改查询结果不影响原账本。`query_events` 不替代 `verify`，它按调用者提供的已有序事件过滤，不“修复”无效链。非法 offset、limit、seq 范围或路径模式会返回带 `message()` 的 `QueryError` 变体，不会 panic。
+
 ## 脱敏规则
 
 - 一个字段路径没有任何规则匹配时，默认 **Redact（脱敏）**。
@@ -188,6 +219,7 @@ moon-fieldtrail/
 │  ├─ file_store.mbt       # JSONL 文件读取、保存与安全追加
 │  ├─ digest.mbt           # SHA-256
 │  ├─ ledger.mbt           # 追加式账本与历史查询
+│  ├─ query.mbt            # 结构化查询与分页
 │  ├─ verify.mbt           # 哈希链完整性校验
 │  └─ *_test.mbt           # 黑盒单元/集成测试
 ├─ cmd/main/main.mbt       # 内存演示与 verify 校验 CLI
@@ -198,12 +230,12 @@ moon-fieldtrail/
 
 ## 后续计划（尚未实现）
 
-持久化 JSONL 分段和检查点、查询过滤与分页、状态重放（明确标记脱敏字段为未知）、Markdown 审计报告、更多 CLI 子命令、更系统的对抗测试与文档。这些是后续工作，不是当前已完成能力。W1 已完成事件解码与 JSONL 读回，W2 已完成单文件 JSONL 读取/保存/安全追加与 `verify <path>` 校验 CLI；分段检查点、查询、状态重放和报告仍未实现。
+持久化 JSONL 分段和检查点、状态重放（明确标记脱敏字段为未知）、Markdown 审计报告、更多 CLI 子命令、更系统的对抗测试与文档。这些是后续工作，不是当前已完成能力。W1 已完成事件解码与 JSONL 读回，W2 已完成单文件 JSONL 读取/保存/安全追加与 `verify <path>` 校验 CLI，W3 已完成库级结构化查询与分页（`AuditQuery`/`query_events`/`Ledger::query`）；分段检查点、状态重放、CLI 查询过滤和报告仍未实现。
 
 ## 许可证与依赖
 
 - 项目许可证：Apache-2.0，见 `LICENSE`。
-- 第三方依赖：`gmlewis/sha256@0.18.3`，Apache-2.0，在 `moon.mod` 中声明；传递依赖为 `gmlewis/base64`。W2 未引入新的第三方依赖。
+- 第三方依赖：`gmlewis/sha256@0.18.3`，Apache-2.0，在 `moon.mod` 中声明；传递依赖为 `gmlewis/base64`。W2/W3 未引入新的第三方依赖。
 - 使用 MoonBit 工具链与标准库（包括 `moonbitlang/core/async/fs`、`moonbitlang/core/async`、`moonbitlang/core/env` 等）完成 UTF-8 编码、文件 I/O、缓冲区和测试。
 - 没有复制其他审计类开源项目的源代码。
 
