@@ -29,10 +29,10 @@ moon test
 moon run cmd/main
 ```
 
-当前测试结果（原有 58 个 + 新增解码/JSONL 测试 14 个）：
+当前测试结果（原有 58 个 + 新增解码/JSONL 测试 15 个）：
 
 ```text
-Total tests: 72, passed: 72, failed: 0.
+Total tests: 73, passed: 73, failed: 0.
 ```
 
 演示会创建一个 `User` 更新审计事件：`email`、`profile.level`、`status` 按白名单保留新旧值，`phone`、`profile.note` 默认脱敏。它会打印完整 JSONL 事件、校验成功结果，以及篡改 `actor` 后检出的 `HASH_MISMATCH`。

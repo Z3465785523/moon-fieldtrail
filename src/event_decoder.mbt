@@ -434,9 +434,10 @@ pub fn parse_event_json(text : String) -> Result[AuditEvent, EventLoadError] {
 
 ///|
 /// Parse JSON Lines containing one complete audit event per line. LF and CRLF
-/// line endings are accepted. Empty text yields an empty array; otherwise an
-/// optional single trailing newline is allowed and blank lines are rejected.
-/// Any failing line stops the whole decode and reports its 1-based line number.
+/// line endings are accepted; a bare carriage return is rejected. Empty text
+/// yields an empty array; otherwise an optional single trailing newline is
+/// allowed and blank lines are rejected. Any failing line stops the whole
+/// decode and reports its 1-based line number.
 pub fn decode_events_jsonl(
   text : String,
 ) -> Result[Array[AuditEvent], JsonlDecodeError] {
@@ -452,8 +453,16 @@ pub fn decode_events_jsonl(
   let events : Array[AuditEvent] = []
   for index in 0..<count {
     let line_no = index + 1
+    let terminated_by_lf = index + 1 < parts.length()
     let raw_line = parts[index].to_owned()
-    let line = if raw_line.has_suffix("\r") {
+    if !terminated_by_lf && raw_line.has_suffix("\r") {
+      return Err({
+        line: line_no,
+        offset: raw_line.length() - 1,
+        message: "bare carriage return without line feed is not allowed in JSONL",
+      })
+    }
+    let line = if terminated_by_lf && raw_line.has_suffix("\r") {
       raw_line[:raw_line.length() - 1].to_owned()
     } else {
       raw_line

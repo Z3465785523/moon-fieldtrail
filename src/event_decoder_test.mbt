@@ -412,3 +412,13 @@ test "decoded ledger verifies and tampered actor yields HASH_MISMATCH" {
   assert_eq(error.code, "HASH_MISMATCH")
   assert_eq(error.seq, 2)
 }
+
+///|
+test "decode_events_jsonl rejects a bare trailing carriage return" {
+  let event = decoder_chain()[0]
+  let line = @src.encode_event(event)
+  let error = @src.decode_events_jsonl(line + "\r").unwrap_err()
+  assert_eq(error.line, 1)
+  assert_eq(error.offset, line.length())
+  assert_true(error.message.contains("carriage return"))
+}
