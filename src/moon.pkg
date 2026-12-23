@@ -1,4 +1,9 @@
 import {
   "gmlewis/sha256",
+  "moonbitlang/core/async/fs",
   "moonbitlang/core/encoding/utf8",
 }
+
+import {
+  "moonbitlang/core/async",
+} for "test"

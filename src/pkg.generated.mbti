@@ -8,6 +8,8 @@ import {
 // Values
 pub fn append_path(String, String) -> String
 
+pub async fn append_to_file(String, AuditMeta, Value?, Value?, Policy) -> Result[AuditEvent?, FileStoreError]
+
 pub fn apply_policy(Array[FieldChange], Policy) -> Array[FieldChange]
 
 pub fn compute_event_hash(AuditEvent) -> String
@@ -41,6 +43,10 @@ pub fn parse_json(String) -> Result[Value, JsonError]
 pub fn path_matches(String, String) -> Bool
 
 pub fn raw_changes_for(Action, Value?, Value?) -> Array[FieldChange]
+
+pub async fn read_ledger_file(String) -> Result[LoadedLedger, FileStoreError]
+
+pub async fn save_ledger_file(String, Ledger) -> Result[Unit, FileStoreError]
 
 pub fn sha256_hex(String) -> String
 
@@ -110,6 +116,14 @@ pub fn FieldChange::kind(Self) -> String
 pub fn FieldChange::path(Self) -> String
 
 #derive(Eq, @debug.Debug)
+pub(all) enum FileStoreError {
+  FileIo(String)
+  Format(JsonlDecodeError)
+  Chain(VerifyError)
+}
+pub fn FileStoreError::message(Self) -> String
+
+#derive(Eq, @debug.Debug)
 pub(all) struct JsonError {
   offset : Int32
   message : String
@@ -130,12 +144,18 @@ pub struct Ledger {
 pub fn Ledger::append(Self, AuditMeta, Value?, Value?, Policy) -> AuditEvent?
 pub fn Ledger::append_redacted(Self, AuditMeta, Array[FieldChange]) -> AuditEvent?
 pub fn Ledger::events(Self) -> Array[AuditEvent]
+pub fn Ledger::from_events(Array[AuditEvent]) -> Result[Self, VerifyError]
 pub fn Ledger::head_hash(Self) -> String
 pub fn Ledger::history(Self, String, String) -> Array[AuditEvent]
 pub fn Ledger::new() -> Self
 pub fn Ledger::record_count(Self) -> Int32
 pub fn Ledger::to_jsonl(Self) -> String
 pub fn Ledger::verify(Self) -> Result[VerifySummary, VerifyError]
+
+pub(all) struct LoadedLedger {
+  ledger : Ledger
+  summary : VerifySummary
+}
 
 #derive(Eq, @debug.Debug)
 pub(all) struct Policy {
