@@ -56,6 +56,10 @@ pub async fn read_checkpoint_file(String) -> Result[Checkpoint, CheckpointFileEr
 
 pub async fn read_ledger_file(String) -> Result[LoadedLedger, FileStoreError]
 
+pub fn render_entity_report(Array[AuditEvent], String, String, ReportFormat) -> Result[String, VerifyError]
+
+pub fn render_ledger_report(Array[AuditEvent], ReportFormat) -> Result[String, VerifyError]
+
 pub fn replay_entity(Array[AuditEvent], String, String) -> ReplayResult
 
 pub async fn save_checkpoint_file(String, Checkpoint) -> Result[Unit, CheckpointFileError]
@@ -306,6 +310,12 @@ pub(all) struct ReplayResult {
 pub fn ReplayResult::has_conflicts(Self) -> Bool
 pub fn ReplayResult::has_issues(Self) -> Bool
 pub fn ReplayResult::known_value(Self, String) -> Value?
+
+#derive(Eq, @debug.Debug)
+pub(all) enum ReportFormat {
+  Markdown
+  Json
+}
 
 #derive(Eq, @debug.Debug)
 pub(all) enum Value {
