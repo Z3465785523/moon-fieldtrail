@@ -4,7 +4,7 @@
 
 FieldTrail 比较业务记录修改前后的值，按策略决定哪些字段可以保留原值，未授权字段一律默认脱敏，最后生成带 SHA-256 哈希链的审计事件。
 
-> 当前状态：v0.1 早期开发阶段。核心库、确定性审计报告、JSONL 文件存储、查询/重放/检查点以及完整 CLI 工作流已能运行并通过测试；尚未实现的主要是 W7 最终收口、分段文件日志、数据库/Web/加密签名等扩展能力。
+> 当前状态：v0.1 已完成（W1–W7）。核心库、默认脱敏、字段差异、事件编解码、JSONL 文件存储与安全续写、verify/query/replay/checkpoint/report、确定性集成属性测试，以及 CLI 的 verify/query/replay/report/checkpoint/record 工作流均已实现并验证。仍未实现：分段文件日志、数据库/Web 服务/登录鉴权/数字签名/分布式共识/法律合规认证。
 
 ## 现在能做什么
 
@@ -15,13 +15,15 @@ FieldTrail 比较业务记录修改前后的值，按策略决定哪些字段可
 - 默认脱敏策略：`Allow`、`Redact`、`Omit` 三种规则，支持 `*`、`**` 通配，后面的规则覆盖前面的规则；没有规则时默认 `Redact`。
 - 审计事件：把操作者、时间、实体、原因和脱敏后的差异组装成规范事件，计算 SHA-256，并可编码为 JSONL。
 - 事件解码与 JSONL 读回：把规范事件 JSON 或 JSONL 严格还原为 `AuditEvent`，校验字段结构并保留带行号/偏移的错误；可与 `verify` 组合校验已保存记录。
-- JSONL 文件存储：读取文件并严格解码、校验整条链；保存规范 JSONL；对已验证账本安全追加（同目录临时文件 + rename，拒绝在损坏链上追加，无变化为空操作）；空文件是合法空账本，存储为单写者模型。
+- JSONL 文件存储：读取文件并严格解码、校验整条链；保存规范 JSONL；对已验证账本安全追加（同目录临时文件 + rename，拒绝在损坏链上追加，无变化为空操作，真正写入时可按需递归创建缺失父目录）；空文件是合法空账本，存储为单写者模型。
 - 校验 CLI：`moon run cmd/main -- verify <ledger> [--checkpoint <file>]` 只读校验 JSONL 文件，区分合法、格式/行错误、哈希链错误、锚点错误和 I/O/用法错误，并返回明确退出码。
-- CLI 工作流：`query` / `replay` / `report` / `checkpoint` 只读账本（`checkpoint` 只写检查点文件），支持结构化过滤分页、实体重放 JSON、账本/实体 Markdown 或 JSON 报告与锚定验证。
+- CLI 工作流：`query` / `replay` / `report` / `checkpoint` 只读账本（`checkpoint` 只写检查点文件），`record` 显式向目标账本追加一条脱敏事件；支持结构化过滤分页、实体重放 JSON、账本/实体 Markdown 或 JSON 报告、锚定验证以及默认脱敏的原子续写。
 - 结构化查询与分页：按实体类型/ID、操作者、动作、序号闭区间和字段路径模式（`*`/`**`）以 AND 组合过滤，支持 `offset`/`limit` 分页、`total_matched` 分页前计数、递归深拷贝和可读 `QueryError`。
 - 状态重建（replay）：按实体重放已验证事件，返回已知字段、脱敏未知路径、已删除状态和冲突/问题列表；未知值不会被猜测，结果与账本隔离。
 - 检查点与锚定校验：从已验证账本前缀生成轻量 `Checkpoint`，支持规范 JSON 文本与原子文件读写，以及 `verify_with_checkpoint` 检测尾部截断/回滚和锚点哈希不匹配。
 - 确定性审计报告：`render_ledger_report` / `render_entity_report` 支持 Markdown 和可解析 JSON，先 `verify` 再渲染，排序/计数/转义确定且不泄露脱敏原值。
+- 记录（record）：`read_value_file` 严格读取 UTF-8 JSON 值文件；`record_to_file` 校验 action/before/after 组合并复用 `append_to_file` 原子续写；CLI 支持必填元数据、可选 `--reason`、`--before`/`--after` 与按出现顺序重复的 `--allow`/`--omit`/`--redact`，默认脱敏，成功输出 `OK`，无变化输出 `NOOP` 且不改/不创建文件。
+- 系统化收尾测试（W7）：确定性构造嵌套 `Value` 与长账本，覆盖 JSON 往返、diff→policy→event 编解码→verify、Redacted 哨兵不泄漏、分页/重放/报告一致性与红绿边界，不依赖真实计时阈值。
 - 追加式账本：连续序号、前序哈希、历史查询、头哈希和完整性校验。
 - 完整性校验：能发现局部改值、篡改元数据、改哈希、删除记录、调换顺序、断号等不一致。
 - 可运行演示：`moon run cmd/main` 展示允许字段明文、敏感字段脱敏、正常链校验通过、篡改被检出。
@@ -37,10 +39,10 @@ moon run cmd/main
 moon run cmd/main -- help
 ```
 
-当前测试结果（原有 162 个 + 报告测试 18 个 + 检查点路径保护测试 3 个）：
+当前测试结果（W1–W6 原有 180 个 + 检查点路径保护 3 个 + W7 record/value-file 5 个 + 确定性集成属性 4 个）：
 
 ```text
-Total tests: 183, passed: 183, failed: 0.
+Total tests: 192, passed: 192, failed: 0.
 ```
 
 演示会创建一个 `User` 更新审计事件：`email`、`profile.level`、`status` 按白名单保留新旧值，`phone`、`profile.note` 默认脱敏。它会打印完整 JSONL 事件、校验成功结果，以及篡改 `actor` 后检出的 `HASH_MISMATCH`。
@@ -121,7 +123,7 @@ let appended = @fieldtrail.append_to_file(
 
 - 空文件是合法空账本；读取不存在的文件返回 `FileStoreError::FileIo`；空文本也可被 `decode_events_jsonl` 还原为空数组。
 - 首次保存会把账本规范 JSONL 写入文件；非空账本末尾带一个换行。写入使用同目录临时文件后 `rename` 替换目标文件，写入或替换失败时不会把旧文件当成已成功更新，并尽力清理临时文件。
-- `append_to_file` 对已有文件先严格解码并 `verify`，验证通过后才计算新事件并整体原子替换写入；损坏或被篡改的文件会返回 `FileStoreError::Format` 或 `FileStoreError::Chain`，原文件内容保持不变。
+- `append_to_file` 对已有文件先严格解码并 `verify`，验证通过后才计算新事件并整体原子替换写入；损坏或被篡改的文件会返回 `FileStoreError::Format` 或 `FileStoreError::Chain`，原文件内容保持不变。若目标文件不存在且父目录缺失，仅在确实产生新事件并写入时递归创建父目录；无变化时不创建目录或文件。
 - 无变化或被 `Omit` 规则全部丢弃时返回 `Ok(None)`，不写文件、不改动已有字节；不存在的文件在无变化时也不会被创建。
 - 文件存储按单写者设计，不支持多个进程并发写入；并发写可能互相覆盖。
 - 错误类型 `FileStoreError`：`FileIo(message)`（路径/系统错误）、`Format(JsonlDecodeError)`（带行号和行内偏移）、`Chain(VerifyError)`（带 `code`/`seq`/`message`）；`Ledger::from_events` 只接受能通过现有 `verify` 的事件数组（空数组合法），否则返回 `VerifyError`。
@@ -251,6 +253,44 @@ let loaded = @fieldtrail.read_checkpoint_file("audit.checkpoint.json")?
 - `save_checkpoint_file` 验证检查点后写入 `encode_checkpoint + "\n"`，使用同目录临时文件 + `rename` 原子替换；验证或写入失败不会让调用方误以为保存成功。`save_checkpoint_file_for_ledger` 在保存前额外保护账本：解析账本与目标的真实路径（覆盖 `.`/`..`、相对/绝对路径、符号链接、空格和大小写别名）并拒绝目标指向账本；已有目标文件必须已经是合法检查点文件，否则以 `CheckpointTargetUnsafe`（`code() == "UNSAFE_TARGET"`）拒绝覆盖，不写入任何字节也不留下 `.tmp`；已有合法检查点可原子更新。`read_checkpoint_file` 区分 `CheckpointFileMissing`、`CheckpointFileIo`、`CheckpointFormat` 与 `CheckpointTargetUnsafe`。
 - **更新顺序与信任边界**：应先把账本可靠保存，再保存新检查点；`append_to_file` 不会自动生成或更新检查点文件。若攻击者能同时替换账本与本地检查点，单靠本地检查点仍不能证明最新版本；检查点必须放到调用方控制的外部可信位置（例如只读存储、CI artifact、外部锚定或后续签名）才能真正保护回滚与整链改写。不要用旧检查点掩盖新增尾部未锚定的事实。
 
+## 记录命令与 record 库 API
+
+`record` 是唯一会向账本文件追加新事件的 CLI；它复用 `append_to_file` 的读取、校验、默认脱敏、哈希计算与“同目录临时文件 + rename”原子替换，不重新实现哈希链。
+
+CLI 用法：
+
+```powershell
+moon run cmd/main -- record <ledger> --actor <actor> --action create|update|delete --entity-type <type> --entity-id <id> --occurred-at <timestamp> [--reason <text>] [--before <json-file>] [--after <json-file>] [--allow <pattern>]... [--omit <pattern>]... [--redact <pattern>]...
+```
+
+语义约定：
+
+- `--actor`、`--action`、`--entity-type`、`--entity-id`、`--occurred-at` 必填且非空（动作仍只允许 create/update/delete）；`--occurred-at` 完全来自参数，不读取当前时间或随机数。`--reason` 缺失时为 `None`（规范事件省略该字段），显式 `--reason ""` 为 `Some("")` 并保存为空字符串。
+- action 与 before/after 组合：`create` 必须且只能给 `--after`；`update` 必须同时给 `--before` 和 `--after`；`delete` 必须且只能给 `--before`。缺参数、多参数、空值或重复单值选项均为用法错误，退出 2。
+- `--before`/`--after` 文件按 UTF-8 读取并用 `parse_json` 严格解析为 `Value`：文件缺失、读取失败、JSON 语法错误或不支持的值（如浮点数）输出清晰 `INPUT_*` 错误并退出 2，期间不写入或改动账本。
+- `--allow`、`--omit`、`--redact` 可重复并**按命令行出现顺序**调用 `Policy::with_rule`，后面的规则覆盖前面的规则（例如 `--allow ** --redact secret`、`--redact * --allow email`）；没有任何规则时默认 `Redact`。`*` 匹配一个路径段，`**` 匹配零个或多个路径段。
+- 策略在构造事件和计算哈希前应用，未被规则允许的原值不会出现在 stdout、账本 JSONL 或报告中；`--reason` 是调用方显式提供的审计原因，可保存。
+- 成功输出稳定行 `OK seq=<seq> hash=<hash> path=<ledger>` 并退出 0；无变化或所有变化被 `Omit` 丢弃时输出 `NOOP path=<ledger> action=<action> reason=no-changes` 并退出 0，已有账本字节不变，不存在的账本文件（以及其缺失父目录）不会被创建。
+- 真正写入新事件时复用 `append_to_file` 原子替换并续链；目标账本父目录缺失会递归创建。已有账本格式或哈希链损坏时退出 1，原文件保持不变，不留下 `.tmp`；用法/输入/I/O 错误退出 2。带空格的路径作为单个命令行参数传入即可。
+- 单写者模型不变：record 只追加到目标账本末尾，不改写旧记录；其他命令仍只读账本（`checkpoint` 只写检查点文件）。
+
+库级 API：
+
+```moonbit
+let value = @fieldtrail.read_value_file("after.json")?
+let outcome = @fieldtrail.record_to_file(
+  "audit.jsonl", meta, before, after, policy,
+)?
+match outcome {
+  @fieldtrail.Recorded(event) => println("seq=\{event.seq} hash=\{event.hash}")
+  @fieldtrail.NoChange => println("no changes")
+}
+```
+
+- `read_value_file(path)` 返回 `Result[Value, ValueFileError]`；`ValueFileError` 区分 `ValueFileMissing`、`ValueFileIo` 与 `ValueFileJson(path, JsonError)`，可调用 `code()`、`message()`、`path()` 与 `is_missing()`。
+- `record_to_file(path, meta, before, after, policy)` 先校验非空元数据与 action 负载形状，再调用现有 `append_to_file`；成功返回 `Recorded(event)`，无变化返回 `NoChange`；`RecordError` 区分 `InvalidRecordInput(message)` 与 `RecordFile(FileStoreError)`，不会绕过原子写入或校验链，并可调用 `code()`、`message()`、`store_error()`；`RecordOutcome::event()` 返回事件副本（NOOP 为 `None`），`is_no_change()` 判断空操作。
+- 需要逐步构建请求时可用 `RecordRequest::new(...).with_meta(...).with_reason(...).with_policy(...).with_before/with_after(...)`，先调用 `validate()` 可在不触碰文件的情况下预检，再调用 `execute()` 执行；`record_to_file` 等价于创建请求并执行。策略辅助 API 包括 `PolicyRule::as_str()`、`Policy::from_rules(...)` 与 `Policy::with_rules(...)`，均保持规则数组顺序并复制输入，后规则继续覆盖前规则。
+
 ## 审计报告与 CLI 工作流
 
 ### 审计报告库（确定性）
@@ -275,9 +315,9 @@ let entity_json = @fieldtrail.render_entity_report(events, "User", "u-1", @field
 
 退出码统一定义：
 
-- `0`：成功（包括合法空账本、help/demo、无匹配查询、成功生成的 report、成功写入 checkpoint）。
-- `1`：数据格式/结构/行错误、哈希链校验失败、锚点校验失败，或 `replay` 输出的重放结果存在 issues。
-- `2`：用法错误、未知命令/选项、缺失参数、检查点文件缺失、检查点目标不安全或文件 I/O 失败。
+- `0`：成功（包括合法空账本、help/demo、无匹配查询、成功生成的 report、成功写入 checkpoint、record 成功写入或 NOOP）。
+- `1`：数据格式/结构/行错误、哈希链校验失败、锚点校验失败、record 遇到坏账本，或 `replay` 输出的重放结果存在 issues。
+- `2`：用法错误、未知命令/选项、缺失参数、检查点文件缺失、检查点目标不安全、record 输入/文件错误或文件 I/O 失败。
 
 命令：
 
@@ -308,6 +348,11 @@ moon run cmd/main -- checkpoint <ledger> <checkpoint-file>
 # 成功：OK records=<n> seq=<n> head=<hash> written=<path>，只写检查点文件，不改账本。
 # 目标通过路径别名指向账本，或已有目标不是合法检查点文件：
 # ERROR code=UNSAFE_TARGET message=...，退出 2，账本与目标均不修改，不留下 .tmp。
+
+moon run cmd/main -- record <ledger> --actor <v> --action create|update|delete --entity-type <v> --entity-id <v> --occurred-at <timestamp> [--reason <text>] [--before <json-file>] [--after <json-file>] [--allow <pattern>]... [--omit <pattern>]... [--redact <pattern>]...
+# 成功：OK seq=<n> hash=<hash> path=<path>
+# 无变化/全 Omit：NOOP path=<path> action=<action> reason=no-changes，退出 0，不改/不创建文件
+# 用法/输入文件/JSON 错误退出 2；坏账本格式/链退出 1；旧记录字节不变。
 ```
 
 细节约定：
@@ -316,10 +361,11 @@ moon run cmd/main -- checkpoint <ledger> <checkpoint-file>
 - `replay` 读文件并验证，坏格式/坏链退出 1，I/O 或用法错误退出 2；历史冲突不会崩溃，而是输出带 issues 的 JSON 并退出 1。
 - `report` 只写 stdout；指定实体必须同时给 `--entity-type` 和 `--entity-id`，只给一个或空值退出 2；非法 format 退出 2；账本 I/O 退出 2，格式/链坏退出 1；即使实体存在 replay issues，报告仍成功生成并退出 0（问题在报告的 issues 中）。
 - `checkpoint` 先从已验证账本生成检查点，再通过 `save_checkpoint_file_for_ledger` 原子保存；账本坏/格式错退出 1 且不写检查点，文件 I/O 或保存失败退出 2；检查点目标解析后指向账本（含相同路径、`.`/`..`、相对/绝对、符号链接、空格、大小写别名）或已有目标不是合法检查点文件时输出 `ERROR code=UNSAFE_TARGET ...` 并退出 2，绝不修改账本或已有非检查点文件，也不留下 `.tmp`；已有合法检查点文件允许原子更新。
+- `record` 显式向目标账本追加一条脱敏事件；必填非空 `--actor`/`--action`/`--entity-type`/`--entity-id`/`--occurred-at`，`--reason` 缺失时省略、显式空串时保存为空串；action 与 before/after 规则、策略顺序、JSON 输入错误、`OK`/`NOOP` 输出和退出码见上一节。通过 `record_to_file`/`append_to_file` 原子续写，缺失父目录只在真正写入时递归创建，坏格式/坏链退出 1 且原文件不变，路径含空格按单个参数传递。
 - `verify --checkpoint` 先校验账本，再读取/校验检查点并锚定：`ROLLBACK`（截断/回滚）、`ANCHOR_MISMATCH`（分叉/改写重算）、`INVALID_CHECKPOINT`（无效检查点）、链错误均退出 1；检查点文件缺失/I/O 失败退出 2；旧锚点后追加记录会正常输出 `unanchored=<n>`，不会误报为完全已锚定。
-- 所有数据命令只读账本；只有 `checkpoint` 显式写检查点文件。检查点更新顺序与信任边界见上一节：先可靠保存账本，再保存新检查点；本地检查点不能抵抗同时替换两个文件的攻击，需要外部可信锚点/签名。
+- 所有数据命令只读账本；`checkpoint` 只写检查点文件，`record` 只写目标账本文件。检查点更新顺序与信任边界见上一节：先可靠保存账本，再保存新检查点；本地检查点不能抵抗同时替换两个文件的攻击，需要外部可信锚点/签名。
 
-真实输出示例（来自临时账本 `cli_valid.jsonl`，节选）：
+真实输出示例（来自临时测试账本，节选）：
 
 ```text
 $ moon run cmd/main -- query cli_valid.jsonl --entity-type User --action update --limit 1
@@ -328,6 +374,15 @@ MATCHED total=1 offset=0 limit=1 returned=1
 
 $ moon run cmd/main -- checkpoint cli_valid.jsonl cli_valid.checkpoint.json
 OK records=5 seq=5 head=fc99c4936dafab97ca567b5bd69736efe330b1208aa9f55b2e43db01b199eba7 written=cli_valid.checkpoint.json
+
+$ moon run cmd/main -- record record_demo.jsonl --actor alice --action create --entity-type User --entity-id u-1 --occurred-at 2026-12-29T10:00:00Z --after after.json
+OK seq=1 hash=5e353b3d5365a8bccb103fbf2eb7cd39ff84ac05455a9226e9d1bdacaa4c8584 path=record_demo.jsonl
+
+$ moon run cmd/main -- verify record_demo.jsonl
+OK records=1 head=5e353b3d5365a8bccb103fbf2eb7cd39ff84ac05455a9226e9d1bdacaa4c8584
+
+$ moon run cmd/main -- record record_demo.jsonl --actor alice --action update --entity-type User --entity-id u-1 --occurred-at 2026-12-29T10:02:00Z --before before.json --after before.json
+NOOP path=record_demo.jsonl action=update reason=no-changes
 
 $ moon run cmd/main -- verify cli_truncated.jsonl --checkpoint cli_valid.checkpoint.json
 ERROR code=ROLLBACK message=rollback or truncation detected: anchor seq=5 records=5, current seq=3 records=3
@@ -401,6 +456,9 @@ moon-fieldtrail/
 │  ├─ canonical_event.mbt  # 规范事件编码与 JSONL
 │  ├─ event_decoder.mbt    # 事件反向解码与 JSONL 读回
 │  ├─ file_store.mbt       # JSONL 文件读取、保存与安全追加
+│  ├─ path_util.mbt        # 路径拆分与缺失父目录创建
+│  ├─ value_file.mbt       # JSON Value 输入文件读取与错误分类
+│  ├─ record.mbt           # record_to_file 负载校验与原子追加封装
 │  ├─ digest.mbt           # SHA-256
 │  ├─ ledger.mbt           # 追加式账本与历史查询
 │  ├─ query.mbt            # 结构化查询与分页
@@ -408,17 +466,19 @@ moon-fieldtrail/
 │  ├─ checkpoint.mbt       # 检查点、锚定校验与检查点文件
 │  ├─ report.mbt           # 确定性账本/实体审计报告（Markdown/JSON）
 │  ├─ verify.mbt           # 哈希链完整性校验
-│  └─ *_test.mbt           # 黑盒单元/集成测试
-├─ cmd/main/main.mbt       # 内存演示与 query/replay/report/checkpoint/verify CLI
+│  └─ *_test.mbt           # 黑盒单元、record 与确定性集成属性测试
+├─ cmd/main/main.mbt       # 内存演示与 verify/query/replay/report/checkpoint/record CLI
 ├─ moon.mod                # 模块元数据和依赖
 ├─ .moonbit-toolchain      # CI 固定的 MoonBit 工具链版本
 ├─ README.md
 └─ LICENSE
 ```
 
-## 后续计划（尚未实现）
+## 已实现范围与未实现限制（W7 最终收口）
 
-持久化 JSONL 分段文件日志、数据库/Web/登录鉴权/加密签名/分布式共识、以及 W7 最终收口项（更系统的对抗测试、性能优化、文档/接口最终核对和后续扩展命令）尚未实现。W1 已完成事件解码与 JSONL 读回，W2 已完成单文件 JSONL 读取/保存/安全追加与 `verify <path>` 校验 CLI，W3 已完成库级结构化查询与分页，W4 已完成库级状态重建与冲突/未知报告，W5 已完成库级检查点、锚定校验与检查点文件，W6 已完成确定性账本/实体审计报告（Markdown/JSON）和 CLI `query`/`replay`/`report`/`checkpoint`/`verify --checkpoint` 工作流；本项目不宣称已实现数据库、Web 服务、加密签名或分布式共识。
+W1–W7 已全部完成并通过测试：W1 事件解码与 JSONL 读回；W2 单文件 JSONL 读取/保存/安全追加与 `verify <path>`；W3 库级结构化查询与分页；W4 库级状态重建、冲突与未知报告；W5 库级检查点、锚定校验与检查点文件；W6 确定性账本/实体审计报告（Markdown/JSON）与 CLI `query`/`replay`/`report`/`checkpoint`/`verify --checkpoint`；W7 CLI `record` 脱敏写入、`read_value_file`/`record_to_file`、确定性集成属性测试以及最终文档/接口/规模核对。
+
+v0.1 已实现：事件模型、默认脱敏、差异、diff 事件编解码、JSONL 文件读写与安全续写、verify、query、replay、checkpoint、report、record。仍未实现：持久化 JSONL 分段文件日志、数据库/Web 服务/登录鉴权/数字签名/分布式共识/法律合规认证；文件存储仍是单写者模型，检查点需要外部可信位置才能抵抗同时替换两个文件的攻击，actor/时间/原因由调用方提供，Float 不受支持。本项目不宣称已实现上述未实现能力。
 
 ## CI 与工具链
 
@@ -429,7 +489,7 @@ CI 通过仓库根目录的 `.moonbit-toolchain` 固定 MoonBit 工具链版本�
 ## 许可证与依赖
 
 - 项目许可证：Apache-2.0，见 `LICENSE`。
-- 第三方依赖：`gmlewis/sha256@0.18.3`，Apache-2.0，在 `moon.mod` 中声明；传递依赖为 `gmlewis/base64`。W2/W3/W4/W5/W6 未引入新的第三方依赖。
+- 第三方依赖：`gmlewis/sha256@0.18.3`，Apache-2.0，在 `moon.mod` 中声明；传递依赖为 `gmlewis/base64`。W2–W7 未引入新的第三方依赖。
 - 使用 MoonBit 工具链与标准库（包括 `moonbitlang/core/async/fs`、`moonbitlang/core/async`、`moonbitlang/core/env` 等）完成 UTF-8 编码、文件 I/O、缓冲区和测试。
 - 没有复制其他审计类开源项目的源代码。
 
