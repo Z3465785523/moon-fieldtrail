@@ -188,6 +188,10 @@ pub async fn append_to_file(
     None => Ok(None)
     Some(event) => {
       let events = ledger.events()
+      match ensure_parent_directory(path) {
+        Err(message) => return Err(FileIo(message))
+        Ok(_) => ()
+      }
       match write_text_atomic(path, events_to_jsonl(events)) {
         Ok(_) => Ok(Some(clone_event(event)))
         Err(error) => Err(error)

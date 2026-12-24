@@ -444,40 +444,6 @@ fn checkpoint_file_io_message(error : FileStoreError) -> String {
 }
 
 ///|
-fn checkpoint_split_path(path : String) -> (String, String) {
-  let mut last_sep = -1
-  for index in 0..<path.length() {
-    if path[index] == '/' || path[index] == '\\' {
-      last_sep = index
-    }
-  }
-  if last_sep < 0 {
-    return (".", path)
-  }
-  let parent_end = if last_sep == 0 {
-    1
-  } else if last_sep == 2 && path.length() > 2 && path[1] == ':' {
-    3
-  } else {
-    last_sep
-  }
-  let parent = path[:parent_end].to_owned()
-  let name = path[last_sep + 1:].to_owned()
-  (parent, name)
-}
-
-///|
-fn checkpoint_join_path(dir : String, name : String) -> String {
-  if name.is_empty() {
-    dir
-  } else if dir.has_suffix("/") || dir.has_suffix("\\") {
-    dir + name
-  } else {
-    dir + "/" + name
-  }
-}
-
-///|
 async fn checkpoint_realpath(path : String) -> Result[String, String] {
   Ok(@fs.realpath(path)) catch {
     error =>
@@ -539,12 +505,12 @@ pub async fn save_checkpoint_file_for_ledger(
       }
     }
     Ok(false) => {
-      let (parent, name) = checkpoint_split_path(checkpoint_path)
+      let (parent, name) = path_split_parent(checkpoint_path)
       let parent_real = match checkpoint_realpath(parent) {
         Ok(path) => path
         Err(message) => return Err(CheckpointFileIo(message))
       }
-      let candidate = checkpoint_join_path(parent_real, name)
+      let candidate = path_join_name(parent_real, name)
       if candidate == ledger_real {
         return Err(
           CheckpointTargetUnsafe(

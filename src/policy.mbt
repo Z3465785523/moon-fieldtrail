@@ -8,6 +8,15 @@ pub(all) enum PolicyRule {
 }
 
 ///|
+pub fn PolicyRule::as_str(self : PolicyRule) -> String {
+  match self {
+    Allow => "allow"
+    Redact => "redact"
+    Omit => "omit"
+  }
+}
+
+///|
 /// An ordered rule list. Rules are tried in order; the last matching rule
 /// wins. If nothing matches, the decision is Redact.
 #derive(Eq, Debug)
@@ -30,6 +39,27 @@ pub fn Policy::with_rule(
 ) -> Policy {
   let next = self.rules.copy()
   next.push((pattern, rule))
+  { rules: next, }
+}
+
+///|
+/// Build a policy from an ordered rule array. The input array is copied so
+/// later caller mutations cannot change the policy.
+pub fn Policy::from_rules(rules : Array[(String, PolicyRule)]) -> Policy {
+  { rules: rules.copy(), }
+}
+
+///|
+/// Return a new policy with all supplied rules appended in order. Later rules
+/// keep overriding earlier matching rules exactly like repeated with_rule.
+pub fn Policy::with_rules(
+  self : Policy,
+  rules : Array[(String, PolicyRule)],
+) -> Policy {
+  let next = self.rules.copy()
+  for entry in rules {
+    next.push(entry)
+  }
   { rules: next, }
 }
 

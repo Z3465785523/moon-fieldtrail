@@ -56,6 +56,10 @@ pub async fn read_checkpoint_file(String) -> Result[Checkpoint, CheckpointFileEr
 
 pub async fn read_ledger_file(String) -> Result[LoadedLedger, FileStoreError]
 
+pub async fn read_value_file(String) -> Result[Value, ValueFileError]
+
+pub async fn record_to_file(String, AuditMeta, Value?, Value?, Policy) -> Result[RecordOutcome, RecordError]
+
 pub fn render_entity_report(Array[AuditEvent], String, String, ReportFormat) -> Result[String, VerifyError]
 
 pub fn render_ledger_report(Array[AuditEvent], ReportFormat) -> Result[String, VerifyError]
@@ -248,8 +252,10 @@ pub(all) struct Policy {
 }
 pub fn Policy::apply(Self, Array[FieldChange]) -> Array[FieldChange]
 pub fn Policy::decision_for(Self, String) -> PolicyRule
+pub fn Policy::from_rules(Array[(String, PolicyRule)]) -> Self
 pub fn Policy::new() -> Self
 pub fn Policy::with_rule(Self, String, PolicyRule) -> Self
+pub fn Policy::with_rules(Self, Array[(String, PolicyRule)]) -> Self
 
 #derive(Eq, @debug.Debug)
 pub(all) enum PolicyRule {
@@ -257,6 +263,7 @@ pub(all) enum PolicyRule {
   Redact
   Omit
 }
+pub fn PolicyRule::as_str(Self) -> String
 
 #derive(Eq, @debug.Debug)
 pub(all) enum QueryError {
@@ -276,6 +283,40 @@ pub(all) struct QueryPage {
   limit : Int32?
   events : Array[AuditEvent]
 }
+
+#derive(Eq, @debug.Debug)
+pub(all) enum RecordError {
+  InvalidRecordInput(String)
+  RecordFile(FileStoreError)
+}
+pub fn RecordError::code(Self) -> String
+pub fn RecordError::message(Self) -> String
+pub fn RecordError::store_error(Self) -> FileStoreError?
+
+#derive(Eq, @debug.Debug)
+pub(all) enum RecordOutcome {
+  Recorded(AuditEvent)
+  NoChange
+}
+pub fn RecordOutcome::event(Self) -> AuditEvent?
+pub fn RecordOutcome::is_no_change(Self) -> Bool
+
+#derive(Eq, @debug.Debug)
+pub(all) struct RecordRequest {
+  path : String
+  meta : AuditMeta
+  before : Value?
+  after : Value?
+  policy : Policy
+}
+pub async fn RecordRequest::execute(Self) -> Result[RecordOutcome, RecordError]
+pub fn RecordRequest::new(String, AuditMeta, Value?, Value?, Policy) -> Self
+pub fn RecordRequest::validate(Self) -> Result[Unit, RecordError]
+pub fn RecordRequest::with_after(Self, Value?) -> Self
+pub fn RecordRequest::with_before(Self, Value?) -> Self
+pub fn RecordRequest::with_meta(Self, AuditMeta) -> Self
+pub fn RecordRequest::with_policy(Self, Policy) -> Self
+pub fn RecordRequest::with_reason(Self, String?) -> Self
 
 #derive(Eq, @debug.Debug)
 pub(all) struct ReplayIssue {
@@ -337,6 +378,17 @@ pub fn Value::as_string(Self) -> String?
 pub fn Value::field(Self, String) -> Self?
 pub fn Value::is_scalar(Self) -> Bool
 pub fn Value::kind(Self) -> String
+
+#derive(Eq, @debug.Debug)
+pub(all) enum ValueFileError {
+  ValueFileMissing(String)
+  ValueFileIo(String)
+  ValueFileJson(String, JsonError)
+}
+pub fn ValueFileError::code(Self) -> String
+pub fn ValueFileError::is_missing(Self) -> Bool
+pub fn ValueFileError::message(Self) -> String
+pub fn ValueFileError::path(Self) -> String?
 
 #derive(Eq, @debug.Debug)
 pub(all) struct VerifyError {
