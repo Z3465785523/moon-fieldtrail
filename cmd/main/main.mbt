@@ -49,16 +49,35 @@ fn print_help() -> Unit {
   println("  moon run cmd/main                  运行内存账本演示")
   println("  moon run cmd/main -- demo          运行内存账本演示")
   println(
-    "  moon run cmd/main -- verify <path> 读取 JSONL 账本并校验整条链",
+    "  moon run cmd/main -- help          显示本帮助（也支持 --help / -h）",
+  )
+  println("  moon run cmd/main -- verify <ledger> [--checkpoint <file>]")
+  println("  moon run cmd/main -- query <ledger> [options]")
+  println(
+    "      --entity-type <v> --entity-id <v> --actor <v> --action create|update|delete",
   )
   println(
-    "  moon run cmd/main -- help          显示本帮助（也支持 --help）",
+    "      --min-seq <n> --max-seq <n> --path <pattern> --offset <n> --limit <n>",
   )
+  println(
+    "  moon run cmd/main -- replay <ledger> --entity-type <type> --entity-id <id>",
+  )
+  println("  moon run cmd/main -- report <ledger> [--format markdown|json]")
+  println(
+    "  moon run cmd/main -- report <ledger> --entity-type <type> --entity-id <id> [--format markdown|json]",
+  )
+  println("  moon run cmd/main -- checkpoint <ledger> <checkpoint-file>")
   println("")
   println("退出码：")
-  println("  0  成功（包括合法空账本、help、demo）")
-  println("  1  文件格式/结构/行错误或哈希链校验失败")
-  println("  2  用法错误、未知命令或文件 I/O 失败")
+  println(
+    "  0  成功（合法空账本、help、demo、无匹配查询、report 成功）",
+  )
+  println(
+    "  1  数据格式/链/锚点校验失败，或 replay 输出存在 issues",
+  )
+  println(
+    "  2  用法错误、未知命令/选项、检查点缺失或文件 I/O 失败",
+  )
   println("")
   println("路径包含空格时请在命令行中给路径加引号。")
 }
@@ -66,8 +85,7 @@ fn print_help() -> Unit {
 ///|
 fn usage_error(message : String) -> Unit {
   println(message)
-  println("用法：moon run cmd/main -- verify <path>")
-  println("运行 moon run cmd/main -- help 查看完整说明。")
+  println("运行 moon run cmd/main -- help 查看完整用法。")
   @env.exit(2)
 }
 
@@ -89,35 +107,430 @@ async fn main {
     return
   }
   if command == "verify" {
-    if args.length() != 2 {
-      usage_error(
-        "用法错误：verify 需要且只接受一个文件路径。",
-      )
-    }
-    let path = args[1]
-    match @fieldtrail.read_ledger_file(path) {
-      Ok(loaded) =>
-        println(
-          "OK records=\{loaded.summary.records} head=\{loaded.summary.head_hash}",
-        )
-      Err(@fieldtrail.Format(error)) => {
-        println(
-          "ERROR code=FORMAT line=\{error.line} offset=\{error.offset} message=\{error.message}",
-        )
-        @env.exit(1)
-      }
-      Err(@fieldtrail.Chain(error)) => {
-        println(
-          "ERROR code=\{error.code} seq=\{error.seq} message=\{error.message}",
-        )
-        @env.exit(1)
-      }
-      Err(@fieldtrail.FileIo(message)) => {
-        println("ERROR code=IO message=\{message}")
-        @env.exit(2)
-      }
-    }
+    cmd_verify(args)
+    return
+  }
+  if command == "query" {
+    cmd_query(args)
+    return
+  }
+  if command == "replay" {
+    cmd_replay(args)
+    return
+  }
+  if command == "report" {
+    cmd_report(args)
+    return
+  }
+  if command == "checkpoint" {
+    cmd_checkpoint(args)
     return
   }
   usage_error("用法错误：未知命令或多余参数：" + args.join(" "))
+}
+
+///|
+fn cli_value(
+  args : ArrayView[String],
+  index : Int32,
+  option : String,
+) -> String {
+  if index + 1 < args.length() {
+    args[index + 1]
+  } else {
+    println("用法错误：" + option + " 需要一个值。")
+    println("运行 moon run cmd/main -- help 查看完整用法。")
+    @env.exit(2)
+  }
+}
+
+///|
+fn parse_cli_int(text : String) -> Int32 {
+  let value : Int32 = @string.from_str(text) catch {
+    _ => {
+      println("用法错误：无效整数：" + text)
+      println("运行 moon run cmd/main -- help 查看完整用法。")
+      @env.exit(2)
+    }
+  }
+  value
+}
+
+///|
+fn parse_cli_action(text : String) -> @fieldtrail.Action {
+  if text == "create" {
+    @fieldtrail.Create
+  } else if text == "update" {
+    @fieldtrail.Update
+  } else if text == "delete" {
+    @fieldtrail.Delete
+  } else {
+    println("用法错误：--action 必须是 create/update/delete。")
+    println("运行 moon run cmd/main -- help 查看完整用法。")
+    @env.exit(2)
+  }
+}
+
+///|
+fn parse_report_format(text : String) -> @fieldtrail.ReportFormat {
+  if text == "markdown" {
+    @fieldtrail.Markdown
+  } else if text == "json" {
+    @fieldtrail.Json
+  } else {
+    println("用法错误：--format 必须是 markdown 或 json。")
+    println("运行 moon run cmd/main -- help 查看完整用法。")
+    @env.exit(2)
+  }
+}
+
+///|
+fn require_nonempty(value : String?, flag : String) -> String {
+  match value {
+    Some(text) =>
+      if text.is_empty() {
+        println("用法错误：" + flag + " 不能为空。")
+        println("运行 moon run cmd/main -- help 查看完整用法。")
+        @env.exit(2)
+      } else {
+        text
+      }
+    None => {
+      println("用法错误：缺少 " + flag + "。")
+      println("运行 moon run cmd/main -- help 查看完整用法。")
+      @env.exit(2)
+    }
+  }
+}
+
+///|
+async fn load_ledger_or_exit(path : String) -> @fieldtrail.LoadedLedger {
+  match @fieldtrail.read_ledger_file(path) {
+    Ok(loaded) => loaded
+    Err(@fieldtrail.Format(error)) => {
+      println(
+        "ERROR code=FORMAT line=\{error.line} offset=\{error.offset} message=\{error.message}",
+      )
+      @env.exit(1)
+    }
+    Err(@fieldtrail.Chain(error)) => {
+      println(
+        "ERROR code=\{error.code} seq=\{error.seq} message=\{error.message}",
+      )
+      @env.exit(1)
+    }
+    Err(@fieldtrail.FileIo(message)) => {
+      println("ERROR code=IO message=\{message}")
+      @env.exit(2)
+    }
+  }
+}
+
+///|
+fn report_failure(error : @fieldtrail.VerifyError) -> Unit {
+  println("ERROR code=\{error.code} seq=\{error.seq} message=\{error.message}")
+  @env.exit(1)
+}
+
+///|
+async fn cmd_verify(args : ArrayView[String]) -> Unit {
+  let mut checkpoint_path : String? = None
+  if args.length() == 2 {
+    ()
+  } else if args.length() == 4 && args[2] == "--checkpoint" {
+    checkpoint_path = Some(args[3])
+  } else {
+    usage_error(
+      "用法错误：verify 用法为 verify <ledger> [--checkpoint <file>]。",
+    )
+    return
+  }
+  let loaded = load_ledger_or_exit(args[1])
+  match checkpoint_path {
+    None =>
+      println(
+        "OK records=\{loaded.summary.records} head=\{loaded.summary.head_hash}",
+      )
+    Some(cp_path) => {
+      let checkpoint = match @fieldtrail.read_checkpoint_file(cp_path) {
+        Ok(checkpoint) => checkpoint
+        Err(@fieldtrail.CheckpointFileMissing(path)) => {
+          println(
+            "ERROR code=CHECKPOINT_FILE_MISSING message=checkpoint file not found: \{path}",
+          )
+          @env.exit(2)
+        }
+        Err(@fieldtrail.CheckpointFileIo(message)) => {
+          println("ERROR code=IO message=\{message}")
+          @env.exit(2)
+        }
+        Err(@fieldtrail.CheckpointFormat(error)) => {
+          println(
+            "ERROR code=INVALID_CHECKPOINT message=\{error.code}: \{error.message}",
+          )
+          @env.exit(1)
+        }
+      }
+      match
+        @fieldtrail.verify_with_checkpoint(loaded.ledger.events(), checkpoint) {
+        Ok(summary) =>
+          println(
+            "OK records=\{summary.current_records} head=\{summary.summary.head_hash} anchored_records=\{summary.anchor_records} unanchored=\{summary.unanchored_records}",
+          )
+        Err(@fieldtrail.ChainError(error)) => {
+          println(
+            "ERROR code=\{error.code} seq=\{error.seq} message=\{error.message}",
+          )
+          @env.exit(1)
+        }
+        Err(error) => {
+          println("ERROR code=\{error.code()} message=\{error.message()}")
+          @env.exit(1)
+        }
+      }
+    }
+  }
+}
+
+///|
+async fn cmd_query(args : ArrayView[String]) -> Unit {
+  if args.length() < 2 || args[1].has_prefix("--") {
+    usage_error("用法错误：query 需要 <ledger> 路径。")
+    return
+  }
+  let ledger_path = args[1]
+  let mut entity_type : String? = None
+  let mut entity_id : String? = None
+  let mut actor : String? = None
+  let mut action : @fieldtrail.Action? = None
+  let mut min_seq : Int32? = None
+  let mut max_seq : Int32? = None
+  let mut path_pattern : String? = None
+  let mut offset = 0
+  let mut limit : Int32? = None
+  let mut index = 2
+  while index < args.length() {
+    let option = args[index]
+    if option == "--entity-type" {
+      entity_type = Some(cli_value(args, index, option))
+      index += 2
+    } else if option == "--entity-id" {
+      entity_id = Some(cli_value(args, index, option))
+      index += 2
+    } else if option == "--actor" {
+      actor = Some(cli_value(args, index, option))
+      index += 2
+    } else if option == "--action" {
+      action = Some(parse_cli_action(cli_value(args, index, option)))
+      index += 2
+    } else if option == "--min-seq" {
+      min_seq = Some(parse_cli_int(cli_value(args, index, option)))
+      index += 2
+    } else if option == "--max-seq" {
+      max_seq = Some(parse_cli_int(cli_value(args, index, option)))
+      index += 2
+    } else if option == "--path" {
+      path_pattern = Some(cli_value(args, index, option))
+      index += 2
+    } else if option == "--offset" {
+      offset = parse_cli_int(cli_value(args, index, option))
+      index += 2
+    } else if option == "--limit" {
+      limit = Some(parse_cli_int(cli_value(args, index, option)))
+      index += 2
+    } else {
+      usage_error(
+        "用法错误：query 未知选项或多余参数：" + option,
+      )
+      return
+    }
+  }
+  let query : @fieldtrail.AuditQuery = {
+    entity_type,
+    entity_id,
+    actor,
+    action,
+    min_seq,
+    max_seq,
+    path_pattern,
+    offset,
+    limit,
+  }
+  let empty : Array[@fieldtrail.AuditEvent] = []
+  match @fieldtrail.query_events(empty, query) {
+    Err(error) => {
+      usage_error("用法错误：" + error.message())
+      return
+    }
+    Ok(_) => ()
+  }
+  let loaded = load_ledger_or_exit(ledger_path)
+  match @fieldtrail.query_events(loaded.ledger.events(), query) {
+    Ok(page) => {
+      let limit_text = match page.limit {
+        Some(value) => value.to_string()
+        None => "none"
+      }
+      println(
+        "MATCHED total=\{page.total_matched} offset=\{page.offset} limit=\{limit_text} returned=\{page.events.length()}",
+      )
+      for event in page.events {
+        println(@fieldtrail.encode_event(event))
+      }
+    }
+    Err(error) => usage_error("用法错误：" + error.message())
+  }
+}
+
+///|
+async fn cmd_replay(args : ArrayView[String]) -> Unit {
+  if args.length() < 2 || args[1].has_prefix("--") {
+    usage_error("用法错误：replay 需要 <ledger> 路径。")
+    return
+  }
+  let ledger_path = args[1]
+  let mut entity_type : String? = None
+  let mut entity_id : String? = None
+  let mut index = 2
+  while index < args.length() {
+    let option = args[index]
+    if option == "--entity-type" {
+      entity_type = Some(cli_value(args, index, option))
+      index += 2
+    } else if option == "--entity-id" {
+      entity_id = Some(cli_value(args, index, option))
+      index += 2
+    } else {
+      usage_error(
+        "用法错误：replay 未知选项或多余参数：" + option,
+      )
+      return
+    }
+  }
+  let entity_type = require_nonempty(entity_type, "--entity-type")
+  let entity_id = require_nonempty(entity_id, "--entity-id")
+  let loaded = load_ledger_or_exit(ledger_path)
+  let events = loaded.ledger.events()
+  let replay = @fieldtrail.replay_entity(events, entity_type, entity_id)
+  match
+    @fieldtrail.render_entity_report(
+      events,
+      entity_type,
+      entity_id,
+      @fieldtrail.Json,
+    ) {
+    Ok(text) => {
+      println(text)
+      if replay.has_issues() {
+        @env.exit(1)
+      }
+    }
+    Err(error) => report_failure(error)
+  }
+}
+
+///|
+async fn cmd_report(args : ArrayView[String]) -> Unit {
+  if args.length() < 2 || args[1].has_prefix("--") {
+    usage_error("用法错误：report 需要 <ledger> 路径。")
+    return
+  }
+  let ledger_path = args[1]
+  let mut format : @fieldtrail.ReportFormat = @fieldtrail.Markdown
+  let mut entity_type : String? = None
+  let mut entity_id : String? = None
+  let mut index = 2
+  while index < args.length() {
+    let option = args[index]
+    if option == "--format" {
+      format = parse_report_format(cli_value(args, index, option))
+      index += 2
+    } else if option == "--entity-type" {
+      entity_type = Some(cli_value(args, index, option))
+      index += 2
+    } else if option == "--entity-id" {
+      entity_id = Some(cli_value(args, index, option))
+      index += 2
+    } else {
+      usage_error(
+        "用法错误：report 未知选项或多余参数：" + option,
+      )
+      return
+    }
+  }
+  match (entity_type, entity_id) {
+    (None, None) => {
+      let loaded = load_ledger_or_exit(ledger_path)
+      match @fieldtrail.render_ledger_report(loaded.ledger.events(), format) {
+        Ok(text) => println(text)
+        Err(error) => report_failure(error)
+      }
+    }
+    (Some(entity_type), Some(entity_id)) => {
+      if entity_type.is_empty() || entity_id.is_empty() {
+        usage_error(
+          "用法错误：--entity-type 和 --entity-id 不能为空。",
+        )
+        return
+      }
+      let loaded = load_ledger_or_exit(ledger_path)
+      match
+        @fieldtrail.render_entity_report(
+          loaded.ledger.events(),
+          entity_type,
+          entity_id,
+          format,
+        ) {
+        Ok(text) => println(text)
+        Err(error) => report_failure(error)
+      }
+    }
+    _ =>
+      usage_error(
+        "用法错误：report 指定实体时必须同时提供 --entity-type 和 --entity-id。",
+      )
+  }
+}
+
+///|
+async fn cmd_checkpoint(args : ArrayView[String]) -> Unit {
+  if args.length() != 3 {
+    usage_error(
+      "用法错误：checkpoint 用法为 checkpoint <ledger> <checkpoint-file>。",
+    )
+    return
+  }
+  let ledger_path = args[1]
+  let checkpoint_path = args[2]
+  if ledger_path == checkpoint_path {
+    usage_error("用法错误：检查点路径不能与账本路径相同。")
+    return
+  }
+  let loaded = load_ledger_or_exit(ledger_path)
+  let checkpoint = match
+    @fieldtrail.checkpoint_from_events(loaded.ledger.events()) {
+    Ok(checkpoint) => checkpoint
+    Err(error) => {
+      println(
+        "ERROR code=\{error.code} seq=\{error.seq} message=\{error.message}",
+      )
+      @env.exit(1)
+    }
+  }
+  match @fieldtrail.save_checkpoint_file(checkpoint_path, checkpoint) {
+    Ok(_) =>
+      println(
+        "OK records=\{checkpoint.records} seq=\{checkpoint.seq} head=\{checkpoint.head_hash} written=\{checkpoint_path}",
+      )
+    Err(@fieldtrail.CheckpointFormat(error)) => {
+      println(
+        "ERROR code=INVALID_CHECKPOINT message=\{error.code}: \{error.message}",
+      )
+      @env.exit(1)
+    }
+    Err(error) => {
+      println("ERROR code=\{error.code()} message=\{error.message()}")
+      @env.exit(2)
+    }
+  }
 }
