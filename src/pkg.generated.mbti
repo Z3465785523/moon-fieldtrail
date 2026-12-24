@@ -12,6 +12,8 @@ pub async fn append_to_file(String, AuditMeta, Value?, Value?, Policy) -> Result
 
 pub fn apply_policy(Array[FieldChange], Policy) -> Array[FieldChange]
 
+pub fn checkpoint_from_events(Array[AuditEvent]) -> Result[Checkpoint, VerifyError]
+
 pub fn compute_event_hash(AuditEvent) -> String
 
 pub fn decode_event(Value) -> Result[AuditEvent, EventDecodeError]
@@ -21,6 +23,8 @@ pub fn decode_events_jsonl(String) -> Result[Array[AuditEvent], JsonlDecodeError
 pub fn diff_values(Value, Value) -> Array[FieldChange]
 
 pub fn draft_event(AuditMeta, Int32, String, Array[FieldChange]) -> AuditEvent
+
+pub fn encode_checkpoint(Checkpoint) -> String
 
 pub fn encode_event(AuditEvent) -> String
 
@@ -36,6 +40,8 @@ pub fn genesis_hash() -> String
 
 pub fn history(Array[AuditEvent], String, String) -> Array[AuditEvent]
 
+pub fn parse_checkpoint(String) -> Result[Checkpoint, CheckpointError]
+
 pub fn parse_event_json(String) -> Result[AuditEvent, EventLoadError]
 
 pub fn parse_json(String) -> Result[Value, JsonError]
@@ -46,9 +52,13 @@ pub fn query_events(Array[AuditEvent], AuditQuery) -> Result[QueryPage, QueryErr
 
 pub fn raw_changes_for(Action, Value?, Value?) -> Array[FieldChange]
 
+pub async fn read_checkpoint_file(String) -> Result[Checkpoint, CheckpointFileError]
+
 pub async fn read_ledger_file(String) -> Result[LoadedLedger, FileStoreError]
 
 pub fn replay_entity(Array[AuditEvent], String, String) -> ReplayResult
+
+pub async fn save_checkpoint_file(String, Checkpoint) -> Result[Unit, CheckpointFileError]
 
 pub async fn save_ledger_file(String, Ledger) -> Result[Unit, FileStoreError]
 
@@ -57,6 +67,8 @@ pub fn sha256_hex(String) -> String
 pub fn split_path(String) -> Array[String]?
 
 pub fn verify(Array[AuditEvent]) -> Result[VerifySummary, VerifyError]
+
+pub fn verify_with_checkpoint(Array[AuditEvent], Checkpoint) -> Result[AnchoredSummary, AnchorError]
 
 pub fn with_computed_hash(AuditEvent) -> AuditEvent
 
@@ -70,6 +82,28 @@ pub(all) enum Action {
   Delete
 }
 pub fn Action::as_str(Self) -> String
+
+#derive(Eq, @debug.Debug)
+pub(all) enum AnchorError {
+  InvalidCheckpoint(CheckpointError)
+  ChainError(VerifyError)
+  Rollback(Int32, Int32, Int32, Int32)
+  AnchorMismatch(Int32, String, String)
+}
+pub fn AnchorError::code(Self) -> String
+pub fn AnchorError::message(Self) -> String
+
+#derive(Eq, @debug.Debug)
+pub(all) struct AnchoredSummary {
+  summary : VerifySummary
+  current_records : Int32
+  current_seq : Int32
+  anchor_seq : Int32
+  anchor_records : Int32
+  anchor_hash : String
+  unanchored_records : Int32
+  has_unanchored_records : Bool
+}
 
 #derive(Eq, @debug.Debug)
 pub(all) struct AuditEvent {
@@ -109,6 +143,29 @@ pub(all) struct AuditQuery {
   limit : Int32?
 }
 pub fn AuditQuery::new() -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) struct Checkpoint {
+  version : Int32
+  seq : Int32
+  records : Int32
+  head_hash : String
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct CheckpointError {
+  code : String
+  message : String
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum CheckpointFileError {
+  CheckpointFileMissing(String)
+  CheckpointFileIo(String)
+  CheckpointFormat(CheckpointError)
+}
+pub fn CheckpointFileError::code(Self) -> String
+pub fn CheckpointFileError::message(Self) -> String
 
 #derive(Eq, @debug.Debug)
 pub(all) struct EventDecodeError {
@@ -161,6 +218,7 @@ pub struct Ledger {
 }
 pub fn Ledger::append(Self, AuditMeta, Value?, Value?, Policy) -> AuditEvent?
 pub fn Ledger::append_redacted(Self, AuditMeta, Array[FieldChange]) -> AuditEvent?
+pub fn Ledger::checkpoint(Self) -> Result[Checkpoint, VerifyError]
 pub fn Ledger::events(Self) -> Array[AuditEvent]
 pub fn Ledger::from_events(Array[AuditEvent]) -> Result[Self, VerifyError]
 pub fn Ledger::head_hash(Self) -> String

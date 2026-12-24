@@ -4,7 +4,7 @@
 
 FieldTrail 比较业务记录修改前后的值，按策略决定哪些字段可以保留原值，未授权字段一律默认脱敏，最后生成带 SHA-256 哈希链的审计事件。
 
-> 当前状态：v0.1 早期开发阶段。核心库、端到端演示、JSONL 文件存储/校验 CLI、库级查询与分页以及状态重建（replay）已能运行并通过测试；“后续计划”中的分段检查点、CLI 重放、报告等还不是已完成功能。
+> 当前状态：v0.1 早期开发阶段。核心库、端到端演示、JSONL 文件存储/校验 CLI、库级查询与分页、状态重建（replay）以及库级检查点与锚定校验已能运行并通过测试；“后续计划”中的分段文件日志、CLI 重放/检查点、报告等还不是已完成功能。
 
 ## 现在能做什么
 
@@ -19,6 +19,7 @@ FieldTrail 比较业务记录修改前后的值，按策略决定哪些字段可
 - 校验 CLI：`moon run cmd/main -- verify <path>` 只读校验 JSONL 文件，区分合法、格式/行错误、哈希链错误和 I/O/用法错误，并返回明确退出码。
 - 结构化查询与分页：按实体类型/ID、操作者、动作、序号闭区间和字段路径模式（`*`/`**`）以 AND 组合过滤，支持 `offset`/`limit` 分页、`total_matched` 分页前计数、递归深拷贝和可读 `QueryError`。
 - 状态重建（replay）：按实体重放已验证事件，返回已知字段、脱敏未知路径、已删除状态和冲突/问题列表；未知值不会被猜测，结果与账本隔离。
+- 检查点与锚定校验：从已验证账本前缀生成轻量 `Checkpoint`，支持规范 JSON 文本与原子文件读写，以及 `verify_with_checkpoint` 检测尾部截断/回滚和锚点哈希不匹配。
 - 追加式账本：连续序号、前序哈希、历史查询、头哈希和完整性校验。
 - 完整性校验：能发现局部改值、篡改元数据、改哈希、删除记录、调换顺序、断号等不一致。
 - 可运行演示：`moon run cmd/main` 展示允许字段明文、敏感字段脱敏、正常链校验通过、篡改被检出。
@@ -34,10 +35,10 @@ moon run cmd/main
 moon run cmd/main -- help
 ```
 
-当前测试结果（原有 138 个 + 新增祖先生效性回归测试 6 个）：
+当前测试结果（原有 144 个 + 新增检查点测试 18 个）：
 
 ```text
-Total tests: 144, passed: 144, failed: 0.
+Total tests: 162, passed: 162, failed: 0.
 ```
 
 演示会创建一个 `User` 更新审计事件：`email`、`profile.level`、`status` 按白名单保留新旧值，`phone`、`profile.note` 默认脱敏。它会打印完整 JSONL 事件、校验成功结果，以及篡改 `actor` 后检出的 `HASH_MISMATCH`。
@@ -199,6 +200,51 @@ let applied = result.events_applied
 - `events_applied` 统计匹配该实体并已处理的事件数（包括删除后产生问题的事件）。
 - 查询/重放只读：不修改输入事件或账本，不重算/改写哈希，不写文件；结果中的 known 值、嵌套数组/对象和各类列表都是独立副本，修改结果不会污染源事件或账本。
 
+## 检查点与锚定校验
+
+`verify(events)` 只能证明当前给定的链内部自洽；如果攻击者截掉末尾若干条并保留一个合法前缀，单独的 `verify` 看不出尾部被删除，整链重写并重算哈希也可能通过。检查点是一个**独立保存**的轻量锚点，只记录已验证前缀的元数据：
+
+```moonbit
+#derive(Eq, Debug)
+pub(all) struct Checkpoint {
+  version : Int32   // 固定为 1
+  seq : Int32       // 该前缀最后一条记录的 seq；空检查点为 0
+  records : Int32   // 记录数，合法账本中 seq == records
+  head_hash : String // 该记录哈希；空检查点为 genesis_hash() 的全 0
+}
+```
+
+检查点不包含任何业务值、字段路径、actor、实体信息或原因，只含上述四个元数据字段。
+
+公开 API：
+
+```moonbit
+let checkpoint = @fieldtrail.checkpoint_from_events(events)?
+let same = ledger.checkpoint()?
+let anchored = @fieldtrail.verify_with_checkpoint(events, checkpoint)?
+let text = @fieldtrail.encode_checkpoint(checkpoint)
+let parsed = @fieldtrail.parse_checkpoint(text)?
+// 真实文件（async）：缺失、I/O 错误、格式错误分别报错
+let loaded = @fieldtrail.read_checkpoint_file("audit.checkpoint.json")?
+@fieldtrail.save_checkpoint_file("audit.checkpoint.json", checkpoint)?
+```
+
+锚定语义：
+
+- `checkpoint_from_events(events)` 与 `Ledger::checkpoint()` 都先完整调用 `verify`，无效链返回 `VerifyError`，不会产生锚点；空账本产生 `version=1, seq=0, records=0, head_hash=genesis_hash()` 的合法空检查点。
+- `verify_with_checkpoint(events, checkpoint)` 首先执行 `verify(events)`；当前链本身坏（`HASH_MISMATCH`、断号等）返回 `AnchorError::ChainError(VerifyError)`，不会用锚点错误掩盖。随后验证检查点结构，最后比较：
+  - 当前记录数/末 seq 小于检查点的 `records`/`seq`：返回 `AnchorError::Rollback(anchor_seq, anchor_records, current_seq, current_records)`（`code() == "ROLLBACK"`），表示回滚或尾部截断；
+  - 当前长度足够但 `seq == checkpoint.seq` 的当前事件哈希与 `head_hash` 不同：返回 `AnchorError::AnchorMismatch(seq, expected_hash, actual_hash)`（`code() == "ANCHOR_MISMATCH"`），表示分叉或改写重算；
+  - 匹配则通过。`AnchoredSummary` 包含当前 `summary : VerifySummary`、`current_records`、`current_seq`、`anchor_seq`、`anchor_records`、`anchor_hash`、`unanchored_records` 和 `has_unanchored_records`。账本在旧锚点之后继续追加时旧锚点仍合法，`unanchored_records` 明确告诉调用方有多少新记录尚未锚定；直到保存新检查点前，旧锚点不保护这些新增尾部。
+  - 空检查点 `seq=0` 对空账本和任意合法扩展都合法，但只代表创世起点，不代表锚定了任何具体记录（非空账本会报告全部记录为 unanchored）。
+- 无效检查点结构（错误 version、负 seq/records、`seq != records`、坏 hash、空检查点非 genesis hash、解析时缺字段/未知字段/错类型/尾随垃圾等）返回 `AnchorError::InvalidCheckpoint(CheckpointError)`（`code() == "INVALID_CHECKPOINT"`）或 `CheckpointError`；错误带 `code`/`message`，可读且不包含敏感业务值。
+
+检查点文本与文件：
+
+- `encode_checkpoint` 输出确定性单行紧凑 JSON，字段顺序固定为 `version`、`seq`、`records`、`head_hash`，不含结尾换行，例如：`{"version":1,"seq":3,"records":3,"head_hash":"..."}`；`parse_checkpoint` 严格拒绝缺字段、多余字段、错类型、重复键、尾随垃圾、非法 version/seq/records/hash。
+- `save_checkpoint_file` 验证检查点后写入 `encode_checkpoint + "\n"`，使用同目录临时文件 + `rename` 原子替换；验证或写入失败不会让调用方误以为保存成功。`read_checkpoint_file` 区分 `CheckpointFileMissing`、`CheckpointFileIo` 与 `CheckpointFormat`。
+- **更新顺序与信任边界**：应先把账本可靠保存，再保存新检查点；`append_to_file` 不会自动生成或更新检查点文件。若攻击者能同时替换账本与本地检查点，单靠本地检查点仍不能证明最新版本；检查点必须放到调用方控制的外部可信位置（例如只读存储、CI artifact、外部锚定或后续签名）才能真正保护回滚与整链改写。不要用旧检查点掩盖新增尾部未锚定的事实。
+
 ## 脱敏规则
 
 - 一个字段路径没有任何规则匹配时，默认 **Redact（脱敏）**。
@@ -250,6 +296,7 @@ moon-fieldtrail/
 │  ├─ ledger.mbt           # 追加式账本与历史查询
 │  ├─ query.mbt            # 结构化查询与分页
 │  ├─ replay.mbt           # 状态重建、未知路径与冲突报告
+│  ├─ checkpoint.mbt       # 检查点、锚定校验与检查点文件
 │  ├─ verify.mbt           # 哈希链完整性校验
 │  └─ *_test.mbt           # 黑盒单元/集成测试
 ├─ cmd/main/main.mbt       # 内存演示与 verify 校验 CLI
@@ -261,7 +308,7 @@ moon-fieldtrail/
 
 ## 后续计划（尚未实现）
 
-持久化 JSONL 分段和检查点、Markdown 审计报告、更多 CLI 子命令（包括 CLI 查询/重放）、更系统的对抗测试与文档。这些是后续工作，不是当前已完成能力。W1 已完成事件解码与 JSONL 读回，W2 已完成单文件 JSONL 读取/保存/安全追加与 `verify <path>` 校验 CLI，W3 已完成库级结构化查询与分页（`AuditQuery`/`query_events`/`Ledger::query`），W4 已完成库级状态重建（`replay_entity`/`Ledger::replay`，显式未知与冲突报告）；分段检查点、CLI 重放、报告和检查点仍未实现。
+持久化 JSONL 分段文件日志、Markdown 审计报告、更多 CLI 子命令（包括 CLI 查询/重放/检查点管理）、更系统的对抗测试与文档。这些是后续工作，不是当前已完成能力。W1 已完成事件解码与 JSONL 读回，W2 已完成单文件 JSONL 读取/保存/安全追加与 `verify <path>` 校验 CLI，W3 已完成库级结构化查询与分页（`AuditQuery`/`query_events`/`Ledger::query`），W4 已完成库级状态重建（`replay_entity`/`Ledger::replay`，显式未知与冲突报告），W5 已完成库级检查点、锚定校验与检查点文件（`Checkpoint`/`verify_with_checkpoint`/`checkpoint_from_events`/`Ledger::checkpoint`/`encode_checkpoint`/`parse_checkpoint`/`read_checkpoint_file`/`save_checkpoint_file`）；分段文件日志、CLI 重放/检查点命令和报告仍未实现。
 
 ## CI 与工具链
 
@@ -272,7 +319,7 @@ CI 通过仓库根目录的 `.moonbit-toolchain` 固定 MoonBit 工具链版本�
 ## 许可证与依赖
 
 - 项目许可证：Apache-2.0，见 `LICENSE`。
-- 第三方依赖：`gmlewis/sha256@0.18.3`，Apache-2.0，在 `moon.mod` 中声明；传递依赖为 `gmlewis/base64`。W2/W3/W4 未引入新的第三方依赖。
+- 第三方依赖：`gmlewis/sha256@0.18.3`，Apache-2.0，在 `moon.mod` 中声明；传递依赖为 `gmlewis/base64`。W2/W3/W4/W5 未引入新的第三方依赖。
 - 使用 MoonBit 工具链与标准库（包括 `moonbitlang/core/async/fs`、`moonbitlang/core/async`、`moonbitlang/core/env` 等）完成 UTF-8 编码、文件 I/O、缓冲区和测试。
 - 没有复制其他审计类开源项目的源代码。
 
