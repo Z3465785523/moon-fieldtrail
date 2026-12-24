@@ -1,0 +1,150 @@
+# FieldTrail 开发记录与维护指南
+
+本文档面向维护者和需要了解实现历程的读者，记录 W1–W7 的阶段内容、关键决策与修复、AI 参与方式、测试/CI 配置以及代码规模统计口径。设计细节见 [DESIGN.md](DESIGN.md)，API 见 [API.md](API.md)，CLI 见 [CLI.md](CLI.md)。
+
+## 目录
+
+- [当前基线](#当前基线)
+- [开发阶段与关键提交](#开发阶段与关键提交)
+- [AI 辅助与验收方式](#ai-辅助与验收方式)
+- [独立复核与反例修复](#独立复核与反例修复)
+- [测试体系](#测试体系)
+- [CI 与工具链](#ci-与工具链)
+- [本地验证命令](#本地验证命令)
+- [代码规模统计口径](#代码规模统计口径)
+
+## 当前基线
+
+- 版本：`0.1.0`（v0.1 可运行实现）
+- 分支：`main`
+- 当前测试数：`Total tests: 192, passed: 192, failed: 0.`
+- 支持目标：`wasm`、`native`、`llvm`（模块声明 `supported_targets = "+wasm+native+llvm"`）
+- 生产代码规模（保守口径）：raw 5219 行，非空 4982 行，非空非注释 4501 行
+- 许可证：Apache-2.0
+- 第三方依赖：`gmlewis/sha256@0.18.3`（传递依赖 `gmlewis/base64`），未引入其他新第三方依赖
+
+## 开发阶段与关键提交
+
+基础模型、JSON、差异、策略、事件、账本和内存演示在 W1 之前完成，之后按 W1–W7 推进：
+
+| 阶段 | 主要内容 | 关键提交与说明 |
+| --- | --- | --- |
+| 基础 | Value/JSON/diff/Policy/事件/哈希链/内存演示 | `035ad59`、`61832a6`、`f99e8e8`、`1f96907`、`7f9bb39`、`2bd5d71`、`62e905e` 等 |
+| W1 | 事件反向解码与 JSONL 读回 | `521aefc`；`90d1531` 修复 JSONL 裸 CR 拒绝逻辑 |
+| W2 | JSONL 文件读取/保存/安全追加与 `verify` CLI | `eec4cfb`、`f5cc0fc`；`2547991` 加强公开边界深拷贝；`3a66b42` 固定可复现格式化 CI |
+| W3 | 结构化查询与分页 | `b975d89` |
+| W4 | 状态重建、未知路径与冲突报告 | `770f198`；`ab94e41` 保留空对象状态；`a4935cb` 拒绝已知标量祖先下的子路径写入 |
+| W5 | 检查点、锚定校验与检查点文件 | `6a5ab57` |
+| W6 | 确定性账本/实体审计报告与 CLI 工作流 | `9023faf`、`3707b3a` |
+| 复核修复 | 检查点路径别名覆盖账本修复 | `65ee6ec`：从字符串比较改为真实路径比较，拒绝 `.`/`..`、相对/绝对、空格、大小写等别名及已有非检查点目标，增加 `UNSAFE_TARGET` 与回归测试 |
+| W7 | `record` CLI、record/value-file 库 API、确定性集成属性测试、最终文档与规模收口 | `50b507e`、`dab1ff1`、`d465939` |
+| 文档重构 | 精简 README，拆分 CLI/API/DESIGN/DEVELOPMENT 文档 | 当前文档提交（不改生产代码/API/测试） |
+
+关键决策：
+
+- **默认拒绝脱敏**：Policy 默认 `Redact`，规则按顺序后者覆盖前者，脱敏发生在哈希与存储之前。
+- **规范事件和哈希链**：事件固定字段顺序，哈希覆盖除 `hash` 外的规范 payload，首条 `prev_hash` 为全 0。
+- **深拷贝边界**：账本、查询、重放、事件解码等公开边界返回独立副本，避免调用方修改共享 `Value`。
+- **失败不破坏数据**：文件写入使用同目录临时文件 + `rename`；追加前先解码并 `verify`；无变化不写、不创建文件或父目录。
+- **检查点显式锚定**：检查点只保存元数据；截断/回滚与分叉检测必须依赖独立保存的检查点。
+- **路径安全**：检查点保存前解析真实路径，拒绝任何指向账本的别名和已有非检查点文件。
+- **确定性与无计时断言**：测试和报告不依赖当前时间、随机数、Map 遍历顺序或真实耗时阈值。
+
+## AI 辅助与验收方式
+
+- 本项目使用 AI 编程助手辅助编写 MoonBit 代码、测试和文档。
+- 每个阶段的目标、功能边界、验收标准由用户提出并逐阶段验收；实现路径、取舍和质量由参赛者掌握并可结合代码与提交历史解释。
+- 发现的问题不会隐藏：例如 W6 后复核发现 `checkpoint` 只用原始字符串比较账本路径，存在路径别名覆盖账本的数据安全风险，随后通过独立提交修复并补充回归测试。
+- 测试、构建命令和提交历史均可在仓库中公开复现；项目不依赖不可解释的外部服务或私有数据。
+
+## 独立复核与反例修复
+
+复核过程中重点检查并修复了以下反例：
+
+1. **检查点路径别名覆盖账本**：原实现仅检查 `ledger_path == checkpoint_path`，`dir/./ledger.jsonl`、`dir/sub/../ledger.jsonl`、相对/绝对路径、空格、大小写别名可能绕过检查。修复使用真实路径解析，并对已有目标校验其是否为合法检查点文件，失败返回 `UNSAFE_TARGET`，不写字节、不留下 `.tmp`。
+2. **Replay 标量祖先冲突**：向已知原子值的子路径写入会形成父子矛盾，修复为拒绝该子路径写入并记录 `ADD_CONFLICT`/`CONFLICT`，保留原值。
+3. **Replay 空对象状态丢失**：空对象通过 `known_object_paths` 独立表示，删除最后一个子字段后父对象仍保留为已知空对象。
+4. **公开边界共享可变值**：补充深拷贝，避免查询/重放/解码结果修改污染账本或输入事件。
+5. **JSONL 裸 CR**：解码严格拒绝裸 CR，只接受 LF 和 CRLF。
+
+## 测试体系
+
+当前 192 个测试：
+
+- W1–W6 基线：180 个
+- 检查点路径别名保护回归：3 个
+- W7 record/value-file 测试：5 个
+- W7 确定性集成属性测试：4 个
+
+测试类型与覆盖重点：
+
+- `src/*_test.mbt`：黑盒测试，通过 `@src` 访问公开 API；覆盖 Value/JSON、diff、Policy、事件编解码、账本/verify、文件存储、查询、replay、checkpoint、report、record。
+- `src/fieldtrail_wbtest.mbt`：白盒测试。
+- `src/integration_properties_test.mbt`：确定性构造嵌套 `Value` 和 120 条长账本，覆盖 `parse_json(encode_json(value)) == Ok(value)`、diff→Policy→事件编解码→verify 一致性、Redacted 哨兵不泄漏、JSONL 往返、query 分页拼回、replay 一致性、报告确定性。
+- 不依赖真实计时阈值，不在 CI 中跑易抖动的性能断言。
+
+## CI 与工具链
+
+CI workflow：`.github/workflows/stable_check.yml`，在 `ubuntu-latest`、`macos-latest`、`windows-latest` 三系统运行：
+
+1. 安装固定版本 MoonBit 工具链
+2. `moon version --all`
+3. `moon update`
+4. `moon check --deny-warn`
+5. `moon fmt` + `git diff --exit-code`
+6. `moon test --target all`
+7. `moon test --target all --release`
+
+工具链固定：
+
+- `.moonbit-toolchain` 固定 `1.0.0-rc2+ca74ebe6d`（对应 `moon 0.1.20261207` / `moonc v1.0.0-rc2+ca74ebe6d`）。
+- 原因：`moonbit-community/setup-moonbit` 的 `version` 输入只接受 `latest`/`nightly`/`pre-release`；使用 `latest` 可能拉到更新编译器并改写 `pkg.generated.mbti` 头部，导致 `moon fmt` 后 `git diff --exit-code` 失败。因此 workflow 使用官方安装脚本并显式传入 `.moonbit-toolchain` 的完整版本号。
+- 升级工具链时需同步运行 `moon info` / `moon fmt` 并提交生成接口的真实格式变化。
+
+目标说明：
+
+- 模块声明 `supported_targets = "+wasm+native+llvm"`。
+- 存储层使用 `moonbitlang/core/async/fs`，该 API 在 `js` 和 `wasm-gc` 后端不可用，因此这两个后端不在支持范围内；`moon test --target all` 会对支持的 `wasm` 与 `native` 后端运行测试。
+
+## 本地验证命令
+
+在仓库根目录运行：
+
+```powershell
+moon version
+moon test
+moon check --deny-warn
+moon run cmd/main
+moon run cmd/main -- help
+moon run cmd/main -- record --help
+```
+
+修改公开 API 时：
+
+```powershell
+moon info
+moon fmt
+moon check --deny-warn
+moon test
+git diff --check
+```
+
+提交前确认工作区没有临时账本、检查点、`_build` 等未跟踪文件。
+
+## 代码规模统计口径
+
+生产代码统计采用保守口径：
+
+- 只统计 `src/*.mbt`（排除 `*_test.mbt`、`*_wbtest.mbt`）和 `cmd/main/main.mbt`。
+- 不计 README/`docs/`、测试、第三方依赖、`_build` 或生成文件。
+- `raw`：按行计数。
+- `non_empty`：排除仅含空白字符的行。
+- `non_empty_non_comment`：在 `non_empty` 基础上再排除 trim 后以 `//` 开头的纯注释行（包括 `///` 文档注释和 `///|` 分块标记）。
+
+W7 收口基线（`d465939`）实测：
+
+```text
+raw=5219, non_empty=4982, non_empty_non_comment=4501
+```
+
+统计只用于说明有效代码规模；项目未通过灌水注释、空壳、重复代码或复制第三方代码凑数。
