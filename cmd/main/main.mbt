@@ -67,6 +67,9 @@ fn print_help() -> Unit {
     "  moon run cmd/main -- report <ledger> --entity-type <type> --entity-id <id> [--format markdown|json]",
   )
   println("  moon run cmd/main -- checkpoint <ledger> <checkpoint-file>")
+  println(
+    "      拒绝检查点目标通过路径别名指向账本或覆盖已有非检查点文件",
+  )
   println("")
   println("退出码：")
   println(
@@ -76,7 +79,7 @@ fn print_help() -> Unit {
     "  1  数据格式/链/锚点校验失败，或 replay 输出存在 issues",
   )
   println(
-    "  2  用法错误、未知命令/选项、检查点缺失或文件 I/O 失败",
+    "  2  用法错误、未知命令/选项、检查点缺失、检查点目标不安全或文件 I/O 失败",
   )
   println("")
   println("路径包含空格时请在命令行中给路径加引号。")
@@ -269,6 +272,10 @@ async fn cmd_verify(args : ArrayView[String]) -> Unit {
             "ERROR code=INVALID_CHECKPOINT message=\{error.code}: \{error.message}",
           )
           @env.exit(1)
+        }
+        Err(@fieldtrail.CheckpointTargetUnsafe(message)) => {
+          println("ERROR code=UNSAFE_TARGET message=\{message}")
+          @env.exit(2)
         }
       }
       match
@@ -502,10 +509,6 @@ async fn cmd_checkpoint(args : ArrayView[String]) -> Unit {
   }
   let ledger_path = args[1]
   let checkpoint_path = args[2]
-  if ledger_path == checkpoint_path {
-    usage_error("用法错误：检查点路径不能与账本路径相同。")
-    return
-  }
   let loaded = load_ledger_or_exit(ledger_path)
   let checkpoint = match
     @fieldtrail.checkpoint_from_events(loaded.ledger.events()) {
@@ -517,7 +520,10 @@ async fn cmd_checkpoint(args : ArrayView[String]) -> Unit {
       @env.exit(1)
     }
   }
-  match @fieldtrail.save_checkpoint_file(checkpoint_path, checkpoint) {
+  match
+    @fieldtrail.save_checkpoint_file_for_ledger(
+      checkpoint_path, checkpoint, ledger_path,
+    ) {
     Ok(_) =>
       println(
         "OK records=\{checkpoint.records} seq=\{checkpoint.seq} head=\{checkpoint.head_hash} written=\{checkpoint_path}",
@@ -527,6 +533,10 @@ async fn cmd_checkpoint(args : ArrayView[String]) -> Unit {
         "ERROR code=INVALID_CHECKPOINT message=\{error.code}: \{error.message}",
       )
       @env.exit(1)
+    }
+    Err(@fieldtrail.CheckpointTargetUnsafe(message)) => {
+      println("ERROR code=UNSAFE_TARGET message=\{message}")
+      @env.exit(2)
     }
     Err(error) => {
       println("ERROR code=\{error.code()} message=\{error.message()}")

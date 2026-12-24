@@ -37,10 +37,10 @@ moon run cmd/main
 moon run cmd/main -- help
 ```
 
-当前测试结果（原有 162 个 + 新增报告测试 18 个）：
+当前测试结果（原有 162 个 + 报告测试 18 个 + 检查点路径保护测试 3 个）：
 
 ```text
-Total tests: 180, passed: 180, failed: 0.
+Total tests: 183, passed: 183, failed: 0.
 ```
 
 演示会创建一个 `User` 更新审计事件：`email`、`profile.level`、`status` 按白名单保留新旧值，`phone`、`profile.note` 默认脱敏。它会打印完整 JSONL 事件、校验成功结果，以及篡改 `actor` 后检出的 `HASH_MISMATCH`。
@@ -229,6 +229,10 @@ let parsed = @fieldtrail.parse_checkpoint(text)?
 // 真实文件（async）：缺失、I/O 错误、格式错误分别报错
 let loaded = @fieldtrail.read_checkpoint_file("audit.checkpoint.json")?
 @fieldtrail.save_checkpoint_file("audit.checkpoint.json", checkpoint)?
+// CLI/调用方推荐：同时保护账本，拒绝路径别名指向账本或覆盖非检查点文件
+@fieldtrail.save_checkpoint_file_for_ledger(
+  "audit.checkpoint.json", checkpoint, "audit.jsonl",
+)?
 ```
 
 锚定语义：
@@ -244,7 +248,7 @@ let loaded = @fieldtrail.read_checkpoint_file("audit.checkpoint.json")?
 检查点文本与文件：
 
 - `encode_checkpoint` 输出确定性单行紧凑 JSON，字段顺序固定为 `version`、`seq`、`records`、`head_hash`，不含结尾换行，例如：`{"version":1,"seq":3,"records":3,"head_hash":"..."}`；`parse_checkpoint` 严格拒绝缺字段、多余字段、错类型、重复键、尾随垃圾、非法 version/seq/records/hash。
-- `save_checkpoint_file` 验证检查点后写入 `encode_checkpoint + "\n"`，使用同目录临时文件 + `rename` 原子替换；验证或写入失败不会让调用方误以为保存成功。`read_checkpoint_file` 区分 `CheckpointFileMissing`、`CheckpointFileIo` 与 `CheckpointFormat`。
+- `save_checkpoint_file` 验证检查点后写入 `encode_checkpoint + "\n"`，使用同目录临时文件 + `rename` 原子替换；验证或写入失败不会让调用方误以为保存成功。`save_checkpoint_file_for_ledger` 在保存前额外保护账本：解析账本与目标的真实路径（覆盖 `.`/`..`、相对/绝对路径、符号链接、空格和大小写别名）并拒绝目标指向账本；已有目标文件必须已经是合法检查点文件，否则以 `CheckpointTargetUnsafe`（`code() == "UNSAFE_TARGET"`）拒绝覆盖，不写入任何字节也不留下 `.tmp`；已有合法检查点可原子更新。`read_checkpoint_file` 区分 `CheckpointFileMissing`、`CheckpointFileIo`、`CheckpointFormat` 与 `CheckpointTargetUnsafe`。
 - **更新顺序与信任边界**：应先把账本可靠保存，再保存新检查点；`append_to_file` 不会自动生成或更新检查点文件。若攻击者能同时替换账本与本地检查点，单靠本地检查点仍不能证明最新版本；检查点必须放到调用方控制的外部可信位置（例如只读存储、CI artifact、外部锚定或后续签名）才能真正保护回滚与整链改写。不要用旧检查点掩盖新增尾部未锚定的事实。
 
 ## 审计报告与 CLI 工作流
@@ -273,7 +277,7 @@ let entity_json = @fieldtrail.render_entity_report(events, "User", "u-1", @field
 
 - `0`：成功（包括合法空账本、help/demo、无匹配查询、成功生成的 report、成功写入 checkpoint）。
 - `1`：数据格式/结构/行错误、哈希链校验失败、锚点校验失败，或 `replay` 输出的重放结果存在 issues。
-- `2`：用法错误、未知命令/选项、缺失参数、检查点文件缺失或文件 I/O 失败。
+- `2`：用法错误、未知命令/选项、缺失参数、检查点文件缺失、检查点目标不安全或文件 I/O 失败。
 
 命令：
 
@@ -302,6 +306,8 @@ moon run cmd/main -- report <ledger> --entity-type <type> --entity-id <id> [--fo
 
 moon run cmd/main -- checkpoint <ledger> <checkpoint-file>
 # 成功：OK records=<n> seq=<n> head=<hash> written=<path>，只写检查点文件，不改账本。
+# 目标通过路径别名指向账本，或已有目标不是合法检查点文件：
+# ERROR code=UNSAFE_TARGET message=...，退出 2，账本与目标均不修改，不留下 .tmp。
 ```
 
 细节约定：
@@ -309,7 +315,7 @@ moon run cmd/main -- checkpoint <ledger> <checkpoint-file>
 - `query` 对账本做完整读取/校验；无效 query（非法整数、负 offset、limit<=0、min>max、非法 action、非法 path pattern）退出 2 并输出可读用法错误；文件 I/O 退出 2；账本坏退出 1。`--path` 只筛选整条事件，返回事件的完整 changes 不会被裁剪。
 - `replay` 读文件并验证，坏格式/坏链退出 1，I/O 或用法错误退出 2；历史冲突不会崩溃，而是输出带 issues 的 JSON 并退出 1。
 - `report` 只写 stdout；指定实体必须同时给 `--entity-type` 和 `--entity-id`，只给一个或空值退出 2；非法 format 退出 2；账本 I/O 退出 2，格式/链坏退出 1；即使实体存在 replay issues，报告仍成功生成并退出 0（问题在报告的 issues 中）。
-- `checkpoint` 先从已验证账本生成检查点再原子保存；账本坏/格式错退出 1 且不写检查点，文件 I/O 或保存失败退出 2；检查点路径与账本路径相同会被拒绝（退出 2），绝不修改账本。
+- `checkpoint` 先从已验证账本生成检查点，再通过 `save_checkpoint_file_for_ledger` 原子保存；账本坏/格式错退出 1 且不写检查点，文件 I/O 或保存失败退出 2；检查点目标解析后指向账本（含相同路径、`.`/`..`、相对/绝对、符号链接、空格、大小写别名）或已有目标不是合法检查点文件时输出 `ERROR code=UNSAFE_TARGET ...` 并退出 2，绝不修改账本或已有非检查点文件，也不留下 `.tmp`；已有合法检查点文件允许原子更新。
 - `verify --checkpoint` 先校验账本，再读取/校验检查点并锚定：`ROLLBACK`（截断/回滚）、`ANCHOR_MISMATCH`（分叉/改写重算）、`INVALID_CHECKPOINT`（无效检查点）、链错误均退出 1；检查点文件缺失/I/O 失败退出 2；旧锚点后追加记录会正常输出 `unanchored=<n>`，不会误报为完全已锚定。
 - 所有数据命令只读账本；只有 `checkpoint` 显式写检查点文件。检查点更新顺序与信任边界见上一节：先可靠保存账本，再保存新检查点；本地检查点不能抵抗同时替换两个文件的攻击，需要外部可信锚点/签名。
 

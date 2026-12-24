@@ -24,6 +24,7 @@ pub(all) enum CheckpointFileError {
   CheckpointFileMissing(String)
   CheckpointFileIo(String)
   CheckpointFormat(CheckpointError)
+  CheckpointTargetUnsafe(String)
 }
 
 ///|
@@ -32,6 +33,7 @@ pub fn CheckpointFileError::code(self : CheckpointFileError) -> String {
     CheckpointFileMissing(_) => "FILE_MISSING"
     CheckpointFileIo(_) => "FILE_IO"
     CheckpointFormat(_) => "FORMAT"
+    CheckpointTargetUnsafe(_) => "UNSAFE_TARGET"
   }
 }
 
@@ -42,6 +44,7 @@ pub fn CheckpointFileError::message(self : CheckpointFileError) -> String {
     CheckpointFileIo(message) => "checkpoint file I/O error: " + message
     CheckpointFormat(error) =>
       "invalid checkpoint: " + error.code + ": " + error.message
+    CheckpointTargetUnsafe(message) => "unsafe checkpoint target: " + message
   }
 }
 
@@ -438,4 +441,118 @@ fn checkpoint_file_io_message(error : FileStoreError) -> String {
     FileIo(message) => message
     other => other.message()
   }
+}
+
+///|
+fn checkpoint_split_path(path : String) -> (String, String) {
+  let mut last_sep = -1
+  for index in 0..<path.length() {
+    if path[index] == '/' || path[index] == '\\' {
+      last_sep = index
+    }
+  }
+  if last_sep < 0 {
+    return (".", path)
+  }
+  let parent_end = if last_sep == 0 {
+    1
+  } else if last_sep == 2 && path.length() > 2 && path[1] == ':' {
+    3
+  } else {
+    last_sep
+  }
+  let parent = path[:parent_end].to_owned()
+  let name = path[last_sep + 1:].to_owned()
+  (parent, name)
+}
+
+///|
+fn checkpoint_join_path(dir : String, name : String) -> String {
+  if name.is_empty() {
+    dir
+  } else if dir.has_suffix("/") || dir.has_suffix("\\") {
+    dir + name
+  } else {
+    dir + "/" + name
+  }
+}
+
+///|
+async fn checkpoint_realpath(path : String) -> Result[String, String] {
+  Ok(@fs.realpath(path)) catch {
+    error =>
+      Err("failed to resolve path \"" + path + "\": " + error.to_string())
+  }
+}
+
+///|
+/// Validate and atomically save a checkpoint file while protecting the
+/// ledger from path-alias overwrites. The checkpoint target must not resolve
+/// to the ledger (including `.`/`..`, relative/absolute, symlink, or case
+/// aliases), and an existing target must already be a valid checkpoint file;
+/// otherwise nothing is written and `CheckpointTargetUnsafe` is returned.
+/// Existing valid checkpoint files may be updated atomically.
+pub async fn save_checkpoint_file_for_ledger(
+  checkpoint_path : String,
+  checkpoint : Checkpoint,
+  ledger_path : String,
+) -> Result[Unit, CheckpointFileError] {
+  match checkpoint_validate(checkpoint) {
+    Err(error) => return Err(CheckpointFormat(error))
+    Ok(_) => ()
+  }
+  let ledger_real = match checkpoint_realpath(ledger_path) {
+    Ok(path) => path
+    Err(message) => return Err(CheckpointFileIo(message))
+  }
+  let exists = Ok(@fs.exists(checkpoint_path)) catch {
+    error =>
+      Err("failed to check \"" + checkpoint_path + "\": " + error.to_string())
+  }
+  match exists {
+    Err(message) => return Err(CheckpointFileIo(message))
+    Ok(true) => {
+      let target_real = match checkpoint_realpath(checkpoint_path) {
+        Ok(path) => path
+        Err(message) => return Err(CheckpointFileIo(message))
+      }
+      if target_real == ledger_real {
+        return Err(
+          CheckpointTargetUnsafe(
+            "checkpoint path resolves to the ledger file: " + checkpoint_path,
+          ),
+        )
+      }
+      let text = match read_file_text(checkpoint_path) {
+        Ok(text) => text
+        Err(message) => return Err(CheckpointFileIo(message))
+      }
+      match parse_checkpoint(text) {
+        Err(_) =>
+          return Err(
+            CheckpointTargetUnsafe(
+              "refusing to overwrite existing non-checkpoint file: " +
+              checkpoint_path,
+            ),
+          )
+        Ok(_) => ()
+      }
+    }
+    Ok(false) => {
+      let (parent, name) = checkpoint_split_path(checkpoint_path)
+      let parent_real = match checkpoint_realpath(parent) {
+        Ok(path) => path
+        Err(message) => return Err(CheckpointFileIo(message))
+      }
+      let candidate = checkpoint_join_path(parent_real, name)
+      if candidate == ledger_real {
+        return Err(
+          CheckpointTargetUnsafe(
+            "checkpoint path resolves to the ledger file: " + checkpoint_path,
+          ),
+        )
+      }
+    }
+  }
+  save_checkpoint_file(checkpoint_path, checkpoint)
 }

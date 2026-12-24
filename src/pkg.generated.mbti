@@ -64,6 +64,8 @@ pub fn replay_entity(Array[AuditEvent], String, String) -> ReplayResult
 
 pub async fn save_checkpoint_file(String, Checkpoint) -> Result[Unit, CheckpointFileError]
 
+pub async fn save_checkpoint_file_for_ledger(String, Checkpoint, String) -> Result[Unit, CheckpointFileError]
+
 pub async fn save_ledger_file(String, Ledger) -> Result[Unit, FileStoreError]
 
 pub fn sha256_hex(String) -> String
@@ -167,6 +169,7 @@ pub(all) enum CheckpointFileError {
   CheckpointFileMissing(String)
   CheckpointFileIo(String)
   CheckpointFormat(CheckpointError)
+  CheckpointTargetUnsafe(String)
 }
 pub fn CheckpointFileError::code(Self) -> String
 pub fn CheckpointFileError::message(Self) -> String

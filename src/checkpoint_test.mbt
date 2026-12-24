@@ -587,3 +587,160 @@ async test "checkpoint file detects a truncated ledger file rollback" {
   }
   @fs.remove(dir, recursive=true, allow_missing=true)
 }
+
+///|
+async test "safe checkpoint save rejects ledger path aliases without modifying ledger" {
+  let dir = @fs.tmpdir(prefix="fieldtrail-cp-alias-")
+  let ledger_path = dir + "/ledger.jsonl"
+  let ledger = cp_ledger_with("alice", 3)
+  match @src.save_ledger_file(ledger_path, ledger) {
+    Ok(_) => ()
+    Err(error) => fail(error.message())
+  }
+  let ledger_before = @fs.read_text(ledger_path)
+  let checkpoint = ledger.checkpoint().unwrap()
+  @fs.mkdir(dir + "/sub")
+  @fs.mkdir(dir + "/space dir")
+  let attempts = [
+    (ledger_path, ledger_path),
+    (dir + "/./ledger.jsonl", ledger_path),
+    (dir + "/sub/../ledger.jsonl", ledger_path),
+    (dir + "/space dir/../ledger.jsonl", ledger_path),
+    (ledger_path, dir + "/./ledger.jsonl"),
+    (dir + "/sub/../ledger.jsonl", dir + "/space dir/../ledger.jsonl"),
+  ]
+  for attempt in attempts {
+    let (checkpoint_path, ledger_arg) = attempt
+    match
+      @src.save_checkpoint_file_for_ledger(
+        checkpoint_path, checkpoint, ledger_arg,
+      ) {
+      Err(error) => {
+        assert_eq(error.code(), "UNSAFE_TARGET")
+        match error {
+          @src.CheckpointTargetUnsafe(message) =>
+            assert_true(message.length() > 0)
+          _ => fail("expected CheckpointTargetUnsafe")
+        }
+      }
+      Ok(_) =>
+        fail("expected alias to ledger to be rejected: " + checkpoint_path)
+    }
+    assert_eq(@fs.read_text(ledger_path), ledger_before)
+    assert_true(!@fs.exists(checkpoint_path + ".tmp"))
+    assert_true(!@fs.exists(ledger_path + ".tmp"))
+  }
+  let upper_alias = dir + "/LEDGER.JSONL"
+  if @fs.exists(upper_alias) {
+    match
+      @src.save_checkpoint_file_for_ledger(upper_alias, checkpoint, ledger_path) {
+      Err(error) => assert_eq(error.code(), "UNSAFE_TARGET")
+      Ok(_) => fail("expected case alias to ledger to be rejected")
+    }
+    assert_eq(@fs.read_text(ledger_path), ledger_before)
+    assert_true(!@fs.exists(upper_alias + ".tmp"))
+  }
+  let loaded = @src.read_ledger_file(ledger_path).unwrap()
+  assert_eq(loaded.summary.records, 3)
+  assert_eq(@fs.read_text(ledger_path), ledger_before)
+  @fs.remove(dir, recursive=true, allow_missing=true)
+}
+
+///|
+async test "safe checkpoint save refuses to overwrite existing non-checkpoint files" {
+  let dir = @fs.tmpdir(prefix="fieldtrail-cp-alias-")
+  let ledger_path = dir + "/ledger.jsonl"
+  let ledger = cp_ledger_with("alice", 2)
+  match @src.save_ledger_file(ledger_path, ledger) {
+    Ok(_) => ()
+    Err(error) => fail(error.message())
+  }
+  let ledger_before = @fs.read_text(ledger_path)
+  let checkpoint = ledger.checkpoint().unwrap()
+  let notes_path = dir + "/notes.txt"
+  @fs.write_text(notes_path, "keep this file\n")
+  let notes_before = @fs.read_text(notes_path)
+  match
+    @src.save_checkpoint_file_for_ledger(notes_path, checkpoint, ledger_path) {
+    Err(error) => {
+      assert_eq(error.code(), "UNSAFE_TARGET")
+      match error {
+        @src.CheckpointTargetUnsafe(message) =>
+          assert_true(message.contains("non-checkpoint"))
+        _ => fail("expected CheckpointTargetUnsafe")
+      }
+    }
+    Ok(_) => fail("expected existing non-checkpoint file to be rejected")
+  }
+  assert_eq(@fs.read_text(notes_path), notes_before)
+  assert_true(!@fs.exists(notes_path + ".tmp"))
+  let corrupt_path = dir + "/corrupt.checkpoint.json"
+  @fs.write_text(corrupt_path, "{\"version\":1}")
+  match
+    @src.save_checkpoint_file_for_ledger(corrupt_path, checkpoint, ledger_path) {
+    Err(error) => assert_eq(error.code(), "UNSAFE_TARGET")
+    Ok(_) => fail("expected corrupt checkpoint target to be rejected")
+  }
+  assert_eq(@fs.read_text(corrupt_path), "{\"version\":1}")
+  assert_true(!@fs.exists(corrupt_path + ".tmp"))
+  assert_eq(@fs.read_text(ledger_path), ledger_before)
+  assert_true(!@fs.exists(ledger_path + ".tmp"))
+  @fs.remove(dir, recursive=true, allow_missing=true)
+}
+
+///|
+async test "safe checkpoint save writes new target and updates existing checkpoint" {
+  let dir = @fs.tmpdir(prefix="fieldtrail-cp-alias-")
+  let ledger_path = dir + "/ledger.jsonl"
+  let checkpoint_path = dir + "/audit.checkpoint.json"
+  let ledger = cp_ledger_with("alice", 2)
+  match @src.save_ledger_file(ledger_path, ledger) {
+    Ok(_) => ()
+    Err(error) => fail(error.message())
+  }
+  let checkpoint = ledger.checkpoint().unwrap()
+  match
+    @src.save_checkpoint_file_for_ledger(
+      checkpoint_path, checkpoint, ledger_path,
+    ) {
+    Ok(_) => ()
+    Err(error) => fail(error.message())
+  }
+  assert_eq(
+    @fs.read_text(checkpoint_path),
+    @src.encode_checkpoint(checkpoint) + "\n",
+  )
+  assert_eq(@src.read_checkpoint_file(checkpoint_path).unwrap(), checkpoint)
+  let anchored = @src.verify_with_checkpoint(ledger.events(), checkpoint).unwrap()
+  assert_eq(anchored.anchor_records, 2)
+  assert_eq(anchored.unanchored_records, 0)
+  assert_true(!@fs.exists(checkpoint_path + ".tmp"))
+  let updated = cp_ledger_with("alice", 3)
+  match @src.save_ledger_file(ledger_path, updated) {
+    Ok(_) => ()
+    Err(error) => fail(error.message())
+  }
+  let ledger_before_update = @fs.read_text(ledger_path)
+  let new_checkpoint = updated.checkpoint().unwrap()
+  match
+    @src.save_checkpoint_file_for_ledger(
+      checkpoint_path, new_checkpoint, ledger_path,
+    ) {
+    Ok(_) => ()
+    Err(error) => fail(error.message())
+  }
+  assert_eq(
+    @fs.read_text(checkpoint_path),
+    @src.encode_checkpoint(new_checkpoint) + "\n",
+  )
+  assert_eq(@fs.read_text(ledger_path), ledger_before_update)
+  assert_eq(@src.read_checkpoint_file(checkpoint_path).unwrap(), new_checkpoint)
+  let anchored_new = @src.verify_with_checkpoint(
+    updated.events(),
+    new_checkpoint,
+  ).unwrap()
+  assert_eq(anchored_new.anchor_records, 3)
+  assert_eq(anchored_new.unanchored_records, 0)
+  assert_true(!@fs.exists(checkpoint_path + ".tmp"))
+  @fs.remove(dir, recursive=true, allow_missing=true)
+}
