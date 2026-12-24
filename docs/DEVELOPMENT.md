@@ -103,8 +103,8 @@ CI workflow：`.github/workflows/stable_check.yml`，在 `ubuntu-latest`、`maco
 
 目标说明：
 
-- 模块声明 `supported_targets = "+wasm+native+llvm"`。
-- 存储层使用 `moonbitlang/core/async/fs`，该 API 在 `js` 和 `wasm-gc` 后端不可用，因此这两个后端不在支持范围内；`moon test --target all` 会对支持的 `wasm` 与 `native` 后端运行测试。
+- 模块声明 `supported_targets = "+wasm+native+llvm"`；`moon test --target all` 会对模块声明支持的后端运行测试。
+- 存储层使用 `moonbitlang/core/async/fs`，该 API 在 `js` 和 `wasm-gc` 后端不可用，因此这两个后端未列入 `supported_targets`。在当前固定工具链下，`moon test --target all` 实际执行 `wasm` 与 `native` 测试；`llvm` 后端目前是仅 nightly 工具链支持的实验性后端（固定工具链不会构建它），`js`/`wasm-gc` 不在支持声明内，输出中仅显示 `0 tests` / `no test entry found`。
 
 ## 本地验证命令
 
