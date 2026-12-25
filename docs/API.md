@@ -70,6 +70,7 @@ let text : String = @fieldtrail.encode_json(value)
 ```
 
 - `parse_json` 严格解析 JSON，拒绝语法错误、尾随垃圾、重复键等，错误为 `JsonError { offset : Int32, message : String }`，包含字符偏移。
+- 嵌套容器（数组/对象）深度上限为 512；超过时返回带偏移的 `JsonError`（消息含 `nesting depth`），不会发生栈溢出。
 - 支持常见转义和 Unicode 代理对。
 - `encode_json` 输出确定性紧凑 JSON：字符串转义一致、对象键排序、相同内容得到相同文本。
 - 不支持浮点数；解析浮点输入会返回 `JsonError`。
@@ -106,7 +107,7 @@ let parts : Array[String]? = @fieldtrail.split_path(path)
 let matched = @fieldtrail.path_matches(pattern, path)
 ```
 
-- 嵌套对象递归比较，生成稳定的点路径；字段名里的 `.` 和 `\` 会被转义；数组按整体比较，不按索引拆分。
+- 嵌套对象递归比较，生成稳定的点路径；字段名里的 `.` 和 `\` 会被转义，空字段名编码为 `\0`；数组按整体比较，不按索引拆分。根标量使用 `$` 作为哨兵路径，顶层字面字段 `"$"` 与该哨兵共享同一路径字符串；字面 `*`/`**` 字段名不能与通配符模式精确区分，配置策略时应避免宽泛允许这些路径。
 - `raw_changes_for(Create, None, Some(value))` 遍历对象叶子为 `Added`；`Delete` 类似生成 `Removed`；`Update` 使用 `diff_values`；其他组合返回空数组。
 - `path_matches` 支持 `*`（一个路径段）与 `**`（零个或多个路径段）；非法或空路径/模式不匹配任何路径。
 

@@ -176,14 +176,14 @@ moon run cmd/main -- record <ledger> --actor <actor> --action create|update|dele
 - `--before`/`--after` 文件按 UTF-8 读取并用 `parse_json` 严格解析为 `Value`。
 - 文件缺失：`ERROR code=VALUE_FILE_MISSING flag=<flag> message=value file not found: <path>`，退出 2。
 - 读取失败：`ERROR code=VALUE_FILE_IO flag=<flag> message=...`，退出 2。
-- JSON 语法错误或不支持的值（如浮点数）：`ERROR code=VALUE_FILE_JSON flag=<flag> message=invalid JSON in "<path>" at offset <n>: <reason>`，退出 2。
+- JSON 语法错误或不支持的值（如浮点数、嵌套深度超过 512）：`ERROR code=VALUE_FILE_JSON flag=<flag> message=invalid JSON in "<path>" at offset <n>: <reason>`，退出 2。
 - 任何输入错误都发生在写入前，不会改动账本。
 
 ### 策略规则
 
 - `--allow`、`--omit`、`--redact` 可重复，按命令行出现顺序调用 `Policy::with_rule`；后面的规则覆盖前面的规则。
 - 没有任何规则时默认 `Redact`。
-- `*` 匹配一个路径段，`**` 匹配零个或多个路径段；字段名里的字面点写成 `\.`。
+- `*` 匹配一个路径段，`**` 匹配零个或多个路径段；字段名里的字面点写成 `\.`，反斜杠写成 `\\`，空字段名编码为 `\0`。根标量路径 `$` 与顶层字面字段 `"$"` 共享同一路径字符串，字面 `*`/`**` 字段名不能与通配符精确区分。
 - 对象值的 `Added`/`Removed`/`Changed` 会递归展开到子字段叶路径，每个叶路径独立应用策略；父路径 `Allow` 不能越过子路径更具体的 `Redact`/`Omit`。
 - 示例：`--allow ** --redact profile.note` 会保留 `profile.level` 等允许字段，只把 `profile.note` 记为 `redacted`；`--allow ** --omit profile.note` 则连 `profile.note` 路径都不留；`--redact * --allow profile.level` 让 `profile.level` 覆盖默认脱敏。
 - 数组按整体原子值处理，数组内嵌对象的字段不是 FieldTrail 路径，不能按数组元素套用子路径规则；含敏感内容的数组请对数组路径整体 `Redact`/`Omit`。

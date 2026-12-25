@@ -17,9 +17,9 @@
 
 - 版本：`0.1.0`（v0.1 可运行实现）
 - 分支：`main`
-- 当前测试数：`Total tests: 213, passed: 213, failed: 0.`
+- 当前测试数：`Total tests: 225, passed: 225, failed: 0.`
 - 支持目标：`wasm`、`native`、`llvm`（模块声明 `supported_targets = "+wasm+native+llvm"`）
-- 生产代码规模（保守口径）：raw 5531 行，非空 5277 行，非空非注释 4735 行
+- 生产代码规模（保守口径）：raw 5578 行，非空 5323 行，非空非注释 4780 行
 - 许可证：Apache-2.0
 - 第三方依赖：`gmlewis/sha256@0.18.3`（传递依赖 `gmlewis/base64`），未引入其他新第三方依赖
 
@@ -41,7 +41,8 @@
 | 文档重构 | 精简 README，拆分 CLI/API/DESIGN/DEVELOPMENT 文档 | `df7cb06`、`88add73` |
 | 安全复核 P0 | 修复 Update 整对象变化绕过子字段策略；对象变化递归按叶路径应用 Policy；`append_redacted` 非空对象 fail-closed；新增 12 个安全回归测试 | `264e6a6` `fix(policy): enforce nested redaction on whole-object changes` |
 | 安全复核 P1 | 新增 checked append API（`try_append`/`try_append_to_file`/`validate_action_payload`/`AppendError`）；统一 CLI 与库错误码；明确元数据不脱敏、Redacted 路径存在性、O(n) 单写者/无 fsync 等边界；更新文档与回归测试 | `ff3fbe2`、`c995489` |
-| 重放语义修复 | 为整对象删除追加无秘密父容器标记；replay 清理容器子树与 Delete 当前状态；区分真实空对象与已删除父对象；新增 7 个容器删除/空对象对照回归测试 | `fix(policy): preserve container removal semantics during replay`（本轮安全修复） |
+| 重放语义修复 | 为整对象删除追加无秘密父容器标记；replay 清理容器子树与 Delete 当前状态；区分真实空对象与已删除父对象；新增 7 个容器删除/空对象对照回归测试 | `331073d` `fix(policy): preserve container removal semantics during replay` |
+| 独立审计（本轮） | 修复空字段名路径碰撞、JSON 嵌套深度上限 512（拒绝病态输入）、多个 `**` 通配符指数级回溯；新增 12 个确定性边界/属性测试、200 条链测试和真实 CLI 黑盒脚本；补充审计报告与残余风险文档 | `4400eae`、`12a8e95`、`0aecd93`、`f98ae54`（审计报告见 [AUDIT.md](AUDIT.md)） |
 
 关键决策：
 
@@ -52,7 +53,8 @@
 - **失败不破坏数据**：文件写入使用同目录临时文件 + `rename`；追加前先解码并 `verify`；无变化不写、不创建文件或父目录。该原子替换仅为模型/进程级旧文件保护，不做 fsync/断电持久性承诺。
 - **checked 写入入口**：`try_append`/`try_append_to_file` 用 `AppendError` 区分非法 action 负载与真正 NoChange；旧 `append`/`append_to_file` 为兼容保留。
 - **检查点显式锚定**：检查点只保存元数据；截断/回滚与分叉检测必须依赖独立保存的检查点。
-- **路径安全**：检查点保存前解析真实路径，拒绝任何指向账本的别名和已有非检查点文件。
+- **路径安全**：检查点保存前解析真实路径，拒绝任何指向账本的别名和已有非检查点文件；空字段名编码为 `\0`，避免路径碰撞。
+- **输入与匹配健壮性**：JSON 嵌套容器深度上限 512，超过返回明确 `JsonError`；策略通配符匹配使用 O(模式段数 × 路径段数) 动态规划，避免多 `**` 指数级回溯。
 - **确定性与无计时断言**：测试和报告不依赖当前时间、随机数、Map 遍历顺序或真实耗时阈值。
 
 ## AI 辅助与验收方式
@@ -79,7 +81,7 @@
 
 ## 测试体系
 
-当前 213 个测试：
+当前 225 个测试：
 
 - W1–W6 基线：180 个
 - 检查点路径别名保护回归：3 个
@@ -88,12 +90,17 @@
 - 安全复核 P0 回归测试（redaction_security_test）：12 个
 - 安全复核 P1 checked append 测试（checked_append_test）：2 个
 - 容器删除/空对象对照回归测试（container_removal_test）：7 个
+- 审计边界回归（audit_boundary_test）：8 个
+- 审计确定性属性测试（audit_properties_test）：4 个
 
 测试类型与覆盖重点：
 
 - `src/*_test.mbt`：黑盒测试，通过 `@src` 访问公开 API；覆盖 Value/JSON、diff、Policy、事件编解码、账本/verify、文件存储、查询、replay、checkpoint、report、record。
 - `src/fieldtrail_wbtest.mbt`：白盒测试。
 - `src/integration_properties_test.mbt`：确定性构造嵌套 `Value` 和 120 条长账本，覆盖 `parse_json(encode_json(value)) == Ok(value)`、diff→Policy→事件编解码→verify 一致性、Redacted 哨兵不泄漏、JSONL 往返、query 分页拼回、replay 一致性、报告确定性。
+- `src/audit_boundary_test.mbt`：空字段名路径编码与策略隔离、JSON 嵌套深度上限 512、Int64/Unicode/控制字符/空对象边界、多 `**` 路径匹配对抗、逐字节前缀截断、事件/检查点加载器的深度错误传播。
+- `src/audit_properties_test.mbt`：独立 oracle 对照 `raw_changes_for`/`apply_policy`、随机嵌套值 JSON 往返、随机脱敏哨兵泄漏检查、200 条确定性账本（verify/JSONL/分页/路径查询/replay/检查点/报告/深拷贝隔离）。
+- `scripts/cli_blackbox.mbtx`：真实 CLI 黑盒审计脚本（临时目录、退出码、stdout、失败前后 SHA-256 一致、坏账本/坏输入不改账本、无 `.tmp` 残留、临时目录清理），通过 `mbtx` 单独运行，不纳入 `moon test` 计数。
 - 不依赖真实计时阈值，不在 CI 中跑易抖动的性能断言。
 
 ## CI 与工具链
@@ -132,6 +139,12 @@ moon run cmd/main -- help
 moon run cmd/main -- record --help
 ```
 
+真实 CLI 黑盒审计脚本（需要环境提供 `mbtx`，在仓库根或工作区根目录运行）：
+
+```text
+mbtx scripts/cli_blackbox.mbtx
+```
+
 修改公开 API 时：
 
 ```powershell
@@ -157,7 +170,7 @@ git diff --check
 当前基线（含 P0/P1 与容器删除 replay 修复）实测：
 
 ```text
-raw=5531, non_empty=5277, non_empty_non_comment=4735
+raw=5578, non_empty=5323, non_empty_non_comment=4780
 ```
 
 统计只用于说明有效代码规模；项目未通过灌水注释、空壳、重复代码或复制第三方代码凑数。

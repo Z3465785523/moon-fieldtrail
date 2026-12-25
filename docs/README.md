@@ -4,5 +4,6 @@
 - [API.md](API.md)：MoonBit 库级 API，包括 Value/JSON、diff、Policy、事件、Ledger、文件存储、query、replay、checkpoint、report、record。
 - [DESIGN.md](DESIGN.md)：分层架构、模块职责、数据流、规范事件与哈希格式、默认脱敏、原子写入、检查点威胁边界与限制。
 - [DEVELOPMENT.md](DEVELOPMENT.md)：W1–W7 阶段与关键提交、AI 辅助与验收方式、复核修复、测试/CI、工具链与代码规模统计口径。
+- [AUDIT.md](AUDIT.md)：独立审计范围、已读文件清单、风险矩阵、问题复现与修复、新增回归测试、残余风险与结论。
 
 项目总览与快速开始见仓库根目录 [README.md](../README.md)。
