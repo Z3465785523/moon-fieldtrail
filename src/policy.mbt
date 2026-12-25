@@ -64,34 +64,40 @@ pub fn Policy::with_rules(
 }
 
 ///|
-fn match_path_segments(
-  path : Array[String],
-  path_index : Int32,
-  pattern : Array[String],
-  pattern_index : Int32,
-) -> Bool {
-  if pattern_index == pattern.length() {
-    return path_index == path.length()
+fn match_path_segments(path : Array[String], pattern : Array[String]) -> Bool {
+  let total = path.length() + 1
+  let mut previous : Array[Bool] = []
+  for _ in 0..<total {
+    previous.push(false)
   }
-  let part = pattern[pattern_index]
-  if part == "**" {
-    // ** matches zero segments...
-    if match_path_segments(path, path_index, pattern, pattern_index + 1) {
-      return true
+  previous[0] = true
+  for part in pattern {
+    let next : Array[Bool] = []
+    for _ in 0..<total {
+      next.push(false)
     }
-    // ...or consumes one path segment and stays on the same **.
-    if path_index < path.length() {
-      return match_path_segments(path, path_index + 1, pattern, pattern_index)
+    if part == "**" {
+      let mut matched = false
+      for index in 0..<total {
+        if previous[index] {
+          matched = true
+        }
+        next[index] = matched
+      }
+    } else if part == "*" {
+      for index in 1..<total {
+        next[index] = previous[index - 1]
+      }
+    } else {
+      for index in 1..<total {
+        if previous[index - 1] && path[index - 1] == part {
+          next[index] = true
+        }
+      }
     }
-    return false
+    previous = next
   }
-  if path_index == path.length() {
-    return false
-  }
-  if part == "*" || part == path[path_index] {
-    return match_path_segments(path, path_index + 1, pattern, pattern_index + 1)
-  }
-  false
+  previous[path.length()]
 }
 
 ///|
@@ -100,7 +106,7 @@ fn match_path_segments(
 pub fn path_matches(pattern : String, path : String) -> Bool {
   match (split_path(pattern), split_path(path)) {
     (Some(pattern_parts), Some(path_parts)) =>
-      match_path_segments(path_parts, 0, pattern_parts, 0)
+      match_path_segments(path_parts, pattern_parts)
     _ => false
   }
 }
