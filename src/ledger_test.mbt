@@ -114,6 +114,7 @@ test "create and delete walk object leaves so sibling policies stay independent"
     @src.Removed("email", @src.StrVal("ada@example.com")),
     @src.Removed("profile.name", @src.StrVal("Ada")),
     @src.Redacted("profile.phone"),
+    @src.Redacted("profile"),
   ])
 }
 

@@ -153,6 +153,7 @@ let applied = policy.apply(changes)
 - 脱敏发生在事件构造、哈希和序列化之前；已经 `Redacted` 的变化不会被后面的 `Allow` 恢复明文。
 - 包含非空对象的 `Added`/`Removed`/`Changed` 会在策略层递归展开到子字段叶路径（对象键按字典序），每个叶路径独立应用 `decision_for`；父路径规则不会替代子路径决策。例如 `** Allow` + `profile.note Redact` 会保留 `profile.level`、只把 `profile.note` 记为 `Redacted`；`Omit` 子路径不会出现在事件中。
 - 对象与标量/数组/Null 之间的 Update 转换会拆成旧对象叶变化、新对象叶变化和一个父路径原子变化：旧对象侧为 `Changed(path, {}, newScalar)` 时，before 是空对象占位（表示已移除子字段之后的父容器），不会携带被脱敏的旧值。
+- 非空对象整体删除（Update 删除整个字段或 Delete 动作中的嵌套对象）在子叶变化之后追加无秘密的父容器移除标记：父路径 `Allow` 生成 `Removed(path, ObjVal({}))`，父路径 `Redact` 生成 `Redacted(path)`，父路径 `Omit` 不生成。标记不携带任何旧值或敏感明文，用于让 replay 区分“整个父字段被删除”与“父对象仍存在但子字段清空（合法空对象）”。
 - 空对象和数组是原子值：路径规则作用于其自身路径；数组内部对象字段不是 FieldTrail 路径，不能按 `arr.*`/`arr.note` 拆分，含敏感数组请对数组路径整体 `Redact`/`Omit`。
 - **元数据永远不受 Policy 脱敏**：`actor`、`occurred_at`、`entity_type`、`entity_id`、`reason` 始终进入事件与哈希；`reason` 不得含密码、Token 或客户隐私。`Redacted(path)` 保留字段路径，会暴露字段存在性；需隐藏字段名应在写入前使用 `Omit`。
 - `apply_policy` 直接调用也会递归展开对象并保证子规则生效；输入中已为 `Redacted` 的变化不会被 `Allow` 恢复。
@@ -328,13 +329,15 @@ let applied = result.events_applied
 
 - 只处理 `entity_type` 与 `entity_id` 同时匹配的事件；全局 `seq` 在本实体事件间不连续是正常的。`Ledger::replay` 与 `replay_entity` 结果一致；自由函数假设调用方传入已排序、已验证的事件，不替代 `verify`。
 - `known_fields` 只保存叶/原子值；已知对象（包括空对象）的存在性保存在排序后的 `known_object_paths` 中。
-- 非空 `ObjVal` 递归展平为带转义字段名的叶路径；空 `ObjVal` 通过对象存在性表示；空对象后续新增子字段不被旧空对象遮蔽，删除最后一个子字段后父对象仍保留为已知空对象（读取为 `ObjVal({})`）。`ArrVal`、标量、`Null`、空字符串、`0`、`false` 按整体值保留，数组不按索引拆分。
+- 非空 `ObjVal` 递归展平为带转义字段名的叶路径；空 `ObjVal` 通过对象存在性表示；空对象后续新增子字段不被旧空对象遮蔽。仅删除对象中的最后一个子字段（对象字段仍存在，例如 after `{"profile":{}}`）时，父对象仍保留为已知空对象（读取为 `ObjVal({})`，进入 `known_object_paths`）。
+- 应用策略后的事件若包含 `Removed(path, ObjVal({}))` 容器移除标记，replay 会清理该路径及其子树的 known/known_objects/unknown；因此整对象字段删除不会留下幽灵 `known_object_paths`，被删除的 Redact 子路径也不会继续留在当前 `unknown_paths`。
+- `ArrVal`、标量、`Null`、空字符串、`0`、`false` 按整体值保留，数组不按索引拆分。
 - `known_value(path)` 可读取叶路径，也可从已知子树和已知对象路径重建对象值；若路径下存在 `unknown_paths` 的未知分支，`known_value` 只返回已知投影（不包含未知分支，可能为空对象），需结合 `unknown_paths` 判断完整性。
 - 父路径类型一致性：向子路径写入（`Added`/`Changed`）前检查所有严格祖先。祖先已是已知对象或从未记录时继续；若祖先是已知原子值，则记录结构冲突（`Added` 用 `ADD_CONFLICT`，`Changed` 用 `CONFLICT`），拒绝该子路径写入并保留原原子值。
 - `Added` 设置/整体替换路径；与已有已知值不同记录 `ADD_CONFLICT` 并采用新值。`Removed` 移除路径及子树；不再处于未知列表；与已知值不一致记录 `REMOVE_CONFLICT`，对不存在路径记录 `MISSING_VALUE`。
 - `Changed` 在当前已知值等于 `before` 时更新为 `after`；不相等记录 `CONFLICT`（带 `seq`、`path`、`expected`/`actual`）并保留原已知值。当前路径未知时记录 `UNKNOWN_BEFORE` 并采用显式 `after`；从未记录过记录 `MISSING_VALUE` 并采用 `after`。
 - `Redacted(path)` 立即清除该路径及子树的已知值并标记为未知；此前已知明文也不会保留，后续读取为 `None`。未知路径列表按字典序排序去重；未知路径之后显式 `Changed` 会变为已知并记录 `UNKNOWN_BEFORE`，`Removed` 后不再未知。
-- 没有 CREATE 事件就出现 UPDATE/DELETE 记录 `MISSING_CREATE`；仅删除不存在的实体也会记录问题并标记删除。DELETE 后 `deleted = true`，后续同实体事件记录 `EVENT_AFTER_DELETE` 且不再应用变化，不会静默复活。
+- 没有 CREATE 事件就出现 UPDATE/DELETE 记录 `MISSING_CREATE`；仅删除不存在的实体也会记录问题并标记删除。DELETE 后 `deleted = true`，并清空当前 `known_fields`、`known_object_paths` 与 `unknown_paths`（历史 issues 保留）；后续同实体事件记录 `EVENT_AFTER_DELETE` 且不再应用变化，不会静默复活。
 - `events_applied` 统计匹配该实体并已处理的事件数（包括删除后产生问题的事件）。
 - 查询/重放只读：不修改输入事件或账本，不重算/改写哈希，不写文件；结果中的 known 值、嵌套数组/对象和列表都是独立副本。
 

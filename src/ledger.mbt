@@ -69,6 +69,9 @@ fn collect_removed(
             None => ()
           }
         }
+        if !prefix.is_empty() {
+          out.push(Removed(prefix, ObjVal(Map([]))))
+        }
       }
     }
     _ => {

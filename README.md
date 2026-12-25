@@ -30,7 +30,7 @@ moon run cmd/main -- help
 当前实测测试结果：
 
 ```text
-Total tests: 206, passed: 206, failed: 0.
+Total tests: 213, passed: 213, failed: 0.
 ```
 
 演示会创建一条 `User` 更新事件：`email`、`profile.level`、`status` 保留新旧值，`phone`、`profile.note` 只留下 `redacted`；随后验证通过，并演示篡改 `actor` 后检出 `HASH_MISMATCH`。完整单行 JSONL 事件见 [docs/CLI.md](docs/CLI.md)，末尾关键输出如下：
@@ -46,7 +46,7 @@ DETECTED code=HASH_MISMATCH seq=1
 
 | 想验证什么 | 运行什么 | 看到什么 |
 | --- | --- | --- |
-| 测试基线 | `moon test` | `Total tests: 206, passed: 206, failed: 0.` |
+| 测试基线 | `moon test` | `Total tests: 213, passed: 213, failed: 0.` |
 | 默认脱敏与篡改检测 | `moon run cmd/main` | 敏感字段仅 `redacted`；校验输出 `OK`，篡改后 `HASH_MISMATCH` |
 | 命令与退出码全貌 | `moon run cmd/main -- help` | demo/verify/query/replay/report/checkpoint/record 用法 |
 | `record` 详细规则 | `moon run cmd/main -- record --help` | 动作形状、策略顺序与退出码 |

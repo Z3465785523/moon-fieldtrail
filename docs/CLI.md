@@ -118,6 +118,7 @@ moon run cmd/main -- replay <ledger> --entity-type <type> --entity-id <id>
 - 缺少或空的 `--entity-type`/`--entity-id`、未知选项退出 2。
 - 账本格式/链错误退出 1；文件 I/O 退出 2。
 - 未知字段不会被猜测，脱敏路径进入 `unknown_paths`。
+- 删除整个对象字段不会留下幽灵 `known_object_paths`/已删除子路径；若对象仍存在但变成空对象（例如 after `{"profile":{}}`），`profile` 仍保留为已知空对象。Delete 动作后实体 `deleted=true`，当前 known/unknown 状态清空（历史 issues 保留）。
 
 ## report
 

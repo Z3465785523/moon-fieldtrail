@@ -17,9 +17,9 @@
 
 - 版本：`0.1.0`（v0.1 可运行实现）
 - 分支：`main`
-- 当前测试数：`Total tests: 206, passed: 206, failed: 0.`
+- 当前测试数：`Total tests: 213, passed: 213, failed: 0.`
 - 支持目标：`wasm`、`native`、`llvm`（模块声明 `supported_targets = "+wasm+native+llvm"`）
-- 生产代码规模（保守口径）：raw 5480 行，非空 5228 行，非空非注释 4695 行
+- 生产代码规模（保守口径）：raw 5531 行，非空 5277 行，非空非注释 4735 行
 - 许可证：Apache-2.0
 - 第三方依赖：`gmlewis/sha256@0.18.3`（传递依赖 `gmlewis/base64`），未引入其他新第三方依赖
 
@@ -40,7 +40,8 @@
 | W7 | `record` CLI、record/value-file 库 API、确定性集成属性测试、最终文档与规模收口 | `50b507e`、`dab1ff1`、`d465939` |
 | 文档重构 | 精简 README，拆分 CLI/API/DESIGN/DEVELOPMENT 文档 | `df7cb06`、`88add73` |
 | 安全复核 P0 | 修复 Update 整对象变化绕过子字段策略；对象变化递归按叶路径应用 Policy；`append_redacted` 非空对象 fail-closed；新增 12 个安全回归测试 | `264e6a6` `fix(policy): enforce nested redaction on whole-object changes` |
-| 安全复核 P1 | 新增 checked append API（`try_append`/`try_append_to_file`/`validate_action_payload`/`AppendError`）；统一 CLI 与库错误码；明确元数据不脱敏、Redacted 路径存在性、O(n) 单写者/无 fsync 等边界；更新文档与回归测试 | 本轮文档/API 收尾提交 |
+| 安全复核 P1 | 新增 checked append API（`try_append`/`try_append_to_file`/`validate_action_payload`/`AppendError`）；统一 CLI 与库错误码；明确元数据不脱敏、Redacted 路径存在性、O(n) 单写者/无 fsync 等边界；更新文档与回归测试 | `ff3fbe2`、`c995489` |
+| 重放语义修复 | 为整对象删除追加无秘密父容器标记；replay 清理容器子树与 Delete 当前状态；区分真实空对象与已删除父对象；新增 7 个容器删除/空对象对照回归测试 | `fix(policy): preserve container removal semantics during replay`（本轮安全修复） |
 
 关键决策：
 
@@ -74,10 +75,11 @@
 7. **CLI/库错误码不一致**：CLI 统一复用库 `code()`（`FILE_IO`/`FILE_MISSING`/`VALUE_FILE_MISSING`/`VALUE_FILE_JSON` 等），文档给出统一对照。
 8. **文档事实修正**：明确元数据不脱敏、Redacted 泄露字段路径存在性、数组原子边界、单写者 O(n) 追加、固定 `.tmp` 与无 fsync 持久性边界；修正 `read_checkpoint_file` 不返回 `TargetUnsafe`。
 9. **JSONL 裸 CR**：解码严格拒绝裸 CR，只接受 LF 和 CRLF。
+10. **整对象删除后的 replay 幽灵父对象**：W8 叶路径拆分后，删除对象字段只发出叶子 `Removed`，W4 replay 会保留合法空父对象，导致整对象已删除却残留 `known_object_paths`/`unknown_paths`。修复为删除非空对象时追加无秘密父容器标记 `Removed(path, ObjVal({}))`（或 Redacted 标记），replay 清理容器子树；Delete 动作清空当前 known/unknown 状态，并明确区分“真正空对象仍存在”与“父对象字段已删除”。
 
 ## 测试体系
 
-当前 206 个测试：
+当前 213 个测试：
 
 - W1–W6 基线：180 个
 - 检查点路径别名保护回归：3 个
@@ -85,6 +87,7 @@
 - W7 确定性集成属性测试：4 个
 - 安全复核 P0 回归测试（redaction_security_test）：12 个
 - 安全复核 P1 checked append 测试（checked_append_test）：2 个
+- 容器删除/空对象对照回归测试（container_removal_test）：7 个
 
 测试类型与覆盖重点：
 
@@ -151,10 +154,10 @@ git diff --check
 - `non_empty`：排除仅含空白字符的行。
 - `non_empty_non_comment`：在 `non_empty` 基础上再排除 trim 后以 `//` 开头的纯注释行（包括 `///` 文档注释和 `///|` 分块标记）。
 
-当前基线（含 P0/P1 安全修复与 checked API）实测：
+当前基线（含 P0/P1 与容器删除 replay 修复）实测：
 
 ```text
-raw=5480, non_empty=5228, non_empty_non_comment=4695
+raw=5531, non_empty=5277, non_empty_non_comment=4735
 ```
 
 统计只用于说明有效代码规模；项目未通过灌水注释、空壳、重复代码或复制第三方代码凑数。

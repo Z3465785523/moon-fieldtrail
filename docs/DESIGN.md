@@ -139,6 +139,7 @@ JSONL 文件
 - 字段名中的字面点写成 `\.`；`diff` 生成转义路径。
 - 脱敏发生在事件构造、哈希和序列化之前；已经 `Redacted` 的变化不会被后面的 `Allow` 恢复明文。
 - 包含非空对象的 `Added`/`Removed`/`Changed` 会递归拆成子字段叶路径（对象键按字典序），每个叶路径独立匹配策略；父路径 `Allow` 不能越过子路径更具体的 `Redact`/`Omit`。例如 `** Allow` + `profile.note Redact` 会保留 `profile.level`、只把 `profile.note` 记为 `Redacted`。
+- 非空对象整体删除在子叶变化之后追加无值的父容器移除标记：父路径 `Allow` 用 `Removed(path, ObjVal({}))`，父路径 `Redact` 用 `Redacted(path)`，父路径 `Omit` 省略。标记不含任何旧值/秘密，用来区分“整个父字段被删除”和“父对象仍存在但子字段清空（合法空对象）”。Delete 动作中的嵌套对象也会生成对应容器标记。
 - 对象与标量/数组/Null 的 Update 转换被投影为旧对象叶变化、新对象叶变化和父路径的原子变化：旧对象侧 `Changed(path, {}, newScalar)` 的 before 是空对象占位，不携带被脱敏的旧值。
 - 空对象和数组是原子值；数组内部对象字段不是 FieldTrail 路径，不能按数组元素套用 `*`/`**` 子路径规则，含敏感数组应对数组路径整体 `Redact`/`Omit`。
 - 裸 `apply_policy` 也执行同样的对象展开；`Ledger::append_redacted` 对非空对象 payload fail-closed 为 `Redacted(path)`，避免绕过逐子字段策略。
@@ -150,6 +151,8 @@ JSONL 文件
 
 - 只处理实体类型与实体 ID 同时匹配的事件；其他实体忽略。
 - 已知字段使用稳定路径；非空对象递归展平为叶路径，空对象通过 `known_object_paths` 表示存在性；数组与标量按整体保留。
+- 仅删除最后一个子字段但对象字段仍存在（例如 after `{"profile":{}}`）时，父对象保留为已知空对象；若事件包含容器移除标记 `Removed(path, ObjVal({}))`，则清理该路径及子树的 known/known_objects/unknown，因此整对象字段删除不会留下幽灵 `known_object_paths`，被删除的 Redact 子路径也不会继续留在当前 `unknown_paths`。
+- Delete 动作应用变化后清空当前实体的 `known_fields`、`known_object_paths` 与 `unknown_paths`（保留历史 `issues`）；`deleted=true` 后不再应用后续事件。
 - `Redacted(path)` 立即清除该路径及子树的已知值并标记为未知；未知值不会被猜测。`unknown_paths` 按字典序排序去重。
 - 向子路径写入前检查严格祖先；若祖先是已知原子值，记录结构冲突并拒绝该子路径写入，保留原原子值，保证父子状态不矛盾。
 - `Changed` 要求当前已知值匹配 `before`，否则记录 `CONFLICT` 并保留旧值，不静默覆盖；未知路径上显式 `Changed` 记录 `UNKNOWN_BEFORE` 并采用 `after`。

@@ -560,6 +560,33 @@ fn replay_apply_change(
 }
 
 ///|
+/// Clear all current field state for a deleted entity. Historical issues are
+/// preserved; a deleted entity has no current known/unknown fields or objects.
+fn replay_clear_entity_state(state : ReplayState) -> Unit {
+  let known_keys : Array[String] = []
+  for key, _ in state.known {
+    known_keys.push(key)
+  }
+  for key in known_keys {
+    state.known.remove(key)
+  }
+  let object_keys : Array[String] = []
+  for key, _ in state.known_objects {
+    object_keys.push(key)
+  }
+  for key in object_keys {
+    state.known_objects.remove(key)
+  }
+  let unknown_keys : Array[String] = []
+  for key, _ in state.unknown {
+    unknown_keys.push(key)
+  }
+  for key in unknown_keys {
+    state.unknown.remove(key)
+  }
+}
+
+///|
 /// Replay the matching entity's events in input order. Only events with both
 /// matching entity_type and entity_id are considered; other entities are
 /// ignored. Redacted paths are never reconstructed from earlier known values.
@@ -604,6 +631,7 @@ pub fn replay_entity(
     }
     if event.action == Delete {
       state.deleted = true
+      replay_clear_entity_state(state)
     }
   }
   let unknown_paths : Array[String] = []

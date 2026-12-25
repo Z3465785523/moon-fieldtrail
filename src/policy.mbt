@@ -169,6 +169,29 @@ fn policy_apply_added(
 }
 
 ///|
+/// Apply policy to the children of a removed non-empty object without emitting
+/// a marker for `path` itself. Nested child containers still emit their own
+/// removal markers.
+fn policy_apply_removed_children(
+  path : String,
+  value : Value,
+  policy : Policy,
+  out : Array[FieldChange],
+) -> Unit {
+  match value {
+    ObjVal(fields) =>
+      for key in policy_sorted_keys(fields) {
+        match fields.get(key) {
+          Some(child) =>
+            policy_apply_removed(append_path(path, key), child, policy, out)
+          None => ()
+        }
+      }
+    _ => ()
+  }
+}
+
+///|
 fn policy_apply_removed(
   path : String,
   value : Value,
@@ -176,16 +199,13 @@ fn policy_apply_removed(
   out : Array[FieldChange],
 ) -> Unit {
   if policy_is_nonempty_object(value) {
-    match value {
-      ObjVal(fields) =>
-        for key in policy_sorted_keys(fields) {
-          match fields.get(key) {
-            Some(child) =>
-              policy_apply_removed(append_path(path, key), child, policy, out)
-            None => ()
-          }
-        }
-      _ => ()
+    policy_apply_removed_children(path, value, policy, out)
+    // Emit a secret-free container removal marker so replay can distinguish
+    // deleting the whole parent object from leaving a legitimate empty object.
+    match policy.decision_for(path) {
+      Omit => ()
+      Redact => out.push(Redacted(path))
+      Allow => out.push(Removed(path, ObjVal(Map([]))))
     }
   } else {
     match policy.decision_for(path) {
@@ -254,7 +274,7 @@ fn policy_apply_changed(
     }
     _ =>
       if policy_is_nonempty_object(old) {
-        policy_apply_removed(path, old, policy, out)
+        policy_apply_removed_children(path, old, policy, out)
         match policy.decision_for(path) {
           Omit => ()
           Redact => out.push(Redacted(path))

@@ -163,8 +163,10 @@ test "security: update added and removed whole objects enforce child rules" {
     .unwrap()
   assert_eq(removed.changes, [
     @src.Removed("profile.deep.keep", @src.StrVal("visible")),
+    @src.Removed("profile.deep", @src.ObjVal(Map([]))),
     @src.Removed("profile.level", @src.IntVal(1L)),
     @src.Redacted("profile.note"),
+    @src.Removed("profile", @src.ObjVal(Map([]))),
   ])
   assert_true(!rs_secret_in_event(removed, secret))
   assert_eq(ledger.verify(), Ok({ records: 2, head_hash: removed.hash, }))
@@ -561,6 +563,7 @@ test "security: direct apply_policy expands object values fail-closed" {
   assert_eq(removed, [
     @src.Removed("profile.level", @src.IntVal(1L)),
     @src.Redacted("profile.note"),
+    @src.Removed("profile", @src.ObjVal(Map([]))),
   ])
   let changed = @src.apply_policy(
     [@src.Changed("profile", old_object, @src.Null)],
