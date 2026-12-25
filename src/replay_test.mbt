@@ -50,10 +50,8 @@ fn rp_ledger() -> @src.Ledger {
   let ledger = @src.Ledger::new()
   ignore(
     ledger.append_redacted(rp_meta(@src.Create, "User", "u-1"), [
-      @src.Added(
-        "profile",
-        @src.ObjVal({ "level": @src.IntVal(1L), "name": @src.StrVal("Ada") }),
-      ),
+      @src.Added("profile.level", @src.IntVal(1L)),
+      @src.Added("profile.name", @src.StrVal("Ada")),
       @src.Redacted("phone"),
     ]),
   )

@@ -119,26 +119,181 @@ pub fn Policy::decision_for(self : Policy, path : String) -> PolicyRule {
 }
 
 ///|
+/// Return object keys in stable lexicographic order for deterministic policy
+/// expansion.
+fn policy_sorted_keys(fields : Map[String, Value]) -> Array[String] {
+  let keys : Array[String] = []
+  for key, _ in fields {
+    keys.push(key)
+  }
+  keys.sort_by(fn(a, b) { a.lexical_compare(b) })
+  keys
+}
+
+///|
+/// Non-empty objects are containers whose leaves must each be evaluated by
+/// policy; empty objects and all non-object values are atomic leaves.
+fn policy_is_nonempty_object(value : Value) -> Bool {
+  match value {
+    ObjVal(fields) => !fields.is_empty()
+    _ => false
+  }
+}
+
+///|
+fn policy_apply_added(
+  path : String,
+  value : Value,
+  policy : Policy,
+  out : Array[FieldChange],
+) -> Unit {
+  if policy_is_nonempty_object(value) {
+    match value {
+      ObjVal(fields) =>
+        for key in policy_sorted_keys(fields) {
+          match fields.get(key) {
+            Some(child) =>
+              policy_apply_added(append_path(path, key), child, policy, out)
+            None => ()
+          }
+        }
+      _ => ()
+    }
+  } else {
+    match policy.decision_for(path) {
+      Omit => ()
+      Redact => out.push(Redacted(path))
+      Allow => out.push(Added(path, value))
+    }
+  }
+}
+
+///|
+fn policy_apply_removed(
+  path : String,
+  value : Value,
+  policy : Policy,
+  out : Array[FieldChange],
+) -> Unit {
+  if policy_is_nonempty_object(value) {
+    match value {
+      ObjVal(fields) =>
+        for key in policy_sorted_keys(fields) {
+          match fields.get(key) {
+            Some(child) =>
+              policy_apply_removed(append_path(path, key), child, policy, out)
+            None => ()
+          }
+        }
+      _ => ()
+    }
+  } else {
+    match policy.decision_for(path) {
+      Omit => ()
+      Redact => out.push(Redacted(path))
+      Allow => out.push(Removed(path, value))
+    }
+  }
+}
+
+///|
+fn policy_apply_changed_atomic(
+  path : String,
+  old : Value,
+  new_val : Value,
+  policy : Policy,
+  out : Array[FieldChange],
+) -> Unit {
+  match policy.decision_for(path) {
+    Omit => ()
+    Redact => out.push(Redacted(path))
+    Allow => out.push(Changed(path, old, new_val))
+  }
+}
+
+///|
+/// Recursively apply policy to a changed value pair. Objects on both sides are
+/// diffed by field; mixed object/non-object transitions are projected into
+/// child leaf changes plus a parent leaf transition whose before value is an
+/// empty object. This prevents a parent-path Allow from bypassing specific
+/// child Redact/Omit rules while preserving allowed leaves.
+fn policy_apply_changed(
+  path : String,
+  old : Value,
+  new_val : Value,
+  policy : Policy,
+  out : Array[FieldChange],
+) -> Unit {
+  if old == new_val {
+    return
+  }
+  match (old, new_val) {
+    (ObjVal(left), ObjVal(right)) => {
+      let keys : Array[String] = []
+      for key, _ in left {
+        keys.push(key)
+      }
+      for key, _ in right {
+        if !left.contains(key) {
+          keys.push(key)
+        }
+      }
+      keys.sort_by(fn(a, b) { a.lexical_compare(b) })
+      for key in keys {
+        let child_path = append_path(path, key)
+        match (left.get(key), right.get(key)) {
+          (Some(old_child), Some(new_child)) =>
+            policy_apply_changed(child_path, old_child, new_child, policy, out)
+          (Some(old_child), None) =>
+            policy_apply_removed(child_path, old_child, policy, out)
+          (None, Some(new_child)) =>
+            policy_apply_added(child_path, new_child, policy, out)
+          (None, None) => ()
+        }
+      }
+    }
+    _ =>
+      if policy_is_nonempty_object(old) {
+        policy_apply_removed(path, old, policy, out)
+        match policy.decision_for(path) {
+          Omit => ()
+          Redact => out.push(Redacted(path))
+          Allow => out.push(Changed(path, ObjVal(Map([])), new_val))
+        }
+      } else if policy_is_nonempty_object(new_val) {
+        match policy.decision_for(path) {
+          Omit => ()
+          Redact => out.push(Redacted(path))
+          Allow => out.push(Removed(path, old))
+        }
+        policy_apply_added(path, new_val, policy, out)
+      } else {
+        policy_apply_changed_atomic(path, old, new_val, policy, out)
+      }
+  }
+}
+
+///|
 /// Apply redaction before changes ever reach an audit event.
-/// Allow only copies an existing change. It can never reveal a change that
-/// was already Redacted upstream. Redact drops both values. Omit drops the
-/// whole FieldChange.
+/// Object-valued changes are recursively expanded to leaf paths so parent
+/// path decisions cannot override child Redact/Omit rules. Allow only copies
+/// an existing change and never reveals an upstream Redacted change. Redact
+/// drops values; Omit drops the whole leaf change.
 pub fn apply_policy(
   changes : Array[FieldChange],
   policy : Policy,
 ) -> Array[FieldChange] {
   let out : Array[FieldChange] = []
   for change in changes {
-    let path = change.path()
-    match policy.decision_for(path) {
-      Omit => ()
-      Redact => out.push(Redacted(path))
-      Allow =>
-        match change {
-          Added(p, value) => out.push(Added(p, value))
-          Removed(p, value) => out.push(Removed(p, value))
-          Changed(p, old, new_val) => out.push(Changed(p, old, new_val))
-          Redacted(p) => out.push(Redacted(p))
+    match change {
+      Added(path, value) => policy_apply_added(path, value, policy, out)
+      Removed(path, value) => policy_apply_removed(path, value, policy, out)
+      Changed(path, old, new_val) =>
+        policy_apply_changed(path, old, new_val, policy, out)
+      Redacted(path) =>
+        match policy.decision_for(path) {
+          Omit => ()
+          Redact | Allow => out.push(Redacted(path))
         }
     }
   }
@@ -151,4 +306,39 @@ pub fn Policy::apply(
   changes : Array[FieldChange],
 ) -> Array[FieldChange] {
   apply_policy(changes, self)
+}
+
+///|
+/// Defensive sanitizer for already-precomputed redacted changes. Non-empty
+/// object payloads cannot carry per-child policy decisions, so they are
+/// fail-closed to a path-only Redacted change. Atomic values (including empty
+/// objects and arrays) remain as supplied by the caller.
+fn sanitize_redacted_changes(
+  changes : Array[FieldChange],
+) -> Array[FieldChange] {
+  let out : Array[FieldChange] = []
+  for change in changes {
+    match change {
+      Added(path, value) =>
+        if policy_is_nonempty_object(value) {
+          out.push(Redacted(path))
+        } else {
+          out.push(change)
+        }
+      Removed(path, value) =>
+        if policy_is_nonempty_object(value) {
+          out.push(Redacted(path))
+        } else {
+          out.push(change)
+        }
+      Changed(path, old, new_val) =>
+        if policy_is_nonempty_object(old) || policy_is_nonempty_object(new_val) {
+          out.push(Redacted(path))
+        } else {
+          out.push(change)
+        }
+      Redacted(_) => out.push(change)
+    }
+  }
+  out
 }

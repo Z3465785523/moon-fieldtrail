@@ -16,10 +16,22 @@ fn dc_meta(
 }
 
 ///|
+fn dc_seal(
+  seq : Int32,
+  prev_hash : String,
+  meta : @src.AuditMeta,
+  changes : Array[@src.FieldChange],
+) -> @src.AuditEvent {
+  @src.with_computed_hash(@src.draft_event(meta, seq, prev_hash, changes))
+}
+
+///|
 fn dc_ledger() -> @src.Ledger {
-  let ledger = @src.Ledger::new()
-  ignore(
-    ledger.append_redacted(dc_meta(@src.Create, "审计员", "User", "u-1"), [
+  let first = dc_seal(
+    1,
+    @src.genesis_hash(),
+    dc_meta(@src.Create, "审计员", "User", "u-1"),
+    [
       @src.Added("profile.name", @src.StrVal("张三😀")),
       @src.Added(
         "items",
@@ -31,10 +43,13 @@ fn dc_ledger() -> @src.Ledger {
         ]),
       ),
       @src.Redacted("profile.phone"),
-    ]),
+    ],
   )
-  ignore(
-    ledger.append_redacted(dc_meta(@src.Update, "审计员", "User", "u-1"), [
+  let second = dc_seal(
+    2,
+    first.hash,
+    dc_meta(@src.Update, "审计员", "User", "u-1"),
+    [
       @src.Changed(
         "items",
         @src.ArrVal([@src.IntVal(1L)]),
@@ -46,19 +61,22 @@ fn dc_ledger() -> @src.Ledger {
         @src.ObjVal({ "标签": @src.ArrVal([@src.StrVal("新")]) }),
       ),
       @src.Added("something", @src.Null),
-    ]),
+    ],
   )
-  ignore(
-    ledger.append_redacted(dc_meta(@src.Delete, "审计员", "Order", "o-1"), [
+  let third = dc_seal(
+    3,
+    second.hash,
+    dc_meta(@src.Delete, "审计员", "Order", "o-1"),
+    [
       @src.Removed("items", @src.ArrVal([@src.IntVal(1L)])),
       @src.Removed(
         "profile.meta",
         @src.ObjVal({ "标签": @src.ArrVal([@src.StrVal("删除")]) }),
       ),
       @src.Redacted("secret"),
-    ]),
+    ],
   )
-  ledger
+  @src.Ledger::from_events([first, second, third]).unwrap()
 }
 
 ///|
@@ -240,7 +258,7 @@ test "Ledger::append_redacted isolates returned event and input changes" {
   let ledger = @src.Ledger::new()
   let changes = [
     @src.Added("items", @src.ArrVal([@src.IntVal(1L)])),
-    @src.Changed("meta", @src.ObjVal({ "k": @src.StrVal("v") }), @src.Null),
+    @src.Changed("meta", @src.ObjVal(Map([])), @src.Null),
     @src.Redacted("phone"),
   ]
   let returned = ledger

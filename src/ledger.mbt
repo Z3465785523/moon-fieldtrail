@@ -134,12 +134,15 @@ pub fn Ledger::append(
 ///|
 /// Append changes that are already safe to store. Useful for adapters that
 /// computed and redacted changes themselves. An empty list is a no-op.
+/// Non-empty object payloads are fail-closed to path-only Redacted changes
+/// because they cannot carry per-child policy decisions; atomic values such
+/// as scalars, arrays, and empty objects are preserved.
 pub fn Ledger::append_redacted(
   self : Ledger,
   meta : AuditMeta,
   changes : Array[FieldChange],
 ) -> AuditEvent? {
-  append_redacted_changes(self, meta, changes)
+  append_redacted_changes(self, meta, sanitize_redacted_changes(changes))
 }
 
 ///|
