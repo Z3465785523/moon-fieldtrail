@@ -1,0 +1,594 @@
+---
+import {
+  "moonbitlang/core/async/fs",
+  "moonbitlang/core/async/process",
+  "moonbitlang/core/encoding/utf8",
+  "moonbitlang/core/json",
+  "gmlewis/sha256@0.18.3" @sha256,
+}
+---
+
+///|
+fn check(condition : Bool, message : String) -> Unit raise {
+  if !condition {
+    fail(message)
+  }
+}
+
+///|
+fn sha256_text(text : String) -> String {
+  let digest = @sha256.Digest::new()
+  for byte in @utf8.encode(text) {
+    digest.write(byte)
+  }
+  digest.check_sum()
+}
+
+///|
+fn replace_first(text : String, needle : String, replacement : String) -> String {
+  match text.split_once(needle) {
+    Some((before, after)) =>
+      before.to_owned() + replacement + after.to_owned()
+    None => text
+  }
+}
+
+///|
+fn repeat_text(part : String, count : Int32) -> String {
+  let buf = StringBuilder()
+  for _ in 0..<count {
+    buf.write_string(part)
+  }
+  buf.to_string()
+}
+
+///|
+async fn find_root() -> String raise {
+  if @fs.exists("moon.mod") && @fs.exists("src/moon.pkg") {
+    return "."
+  }
+  if @fs.exists("moon-fieldtrail/moon.mod") {
+    return "moon-fieldtrail"
+  }
+  fail("cannot locate moon-fieldtrail repository root")
+}
+
+///|
+async fn run_cli(
+  root : String,
+  args : Array[String],
+) -> (Int32, String, String) {
+  let result = @process.run(
+    "moon",
+    ["run", "cmd/main", "--", ..args],
+    cwd=root,
+    stdin=Inherit,
+    stdout=Collect,
+    stderr=Collect,
+  )
+  (
+    result.exit_code,
+    result.stdout_text().trim().to_owned(),
+    result.stderr_text().trim().to_owned(),
+  )
+}
+
+///|
+async fn expect_exit(
+  root : String,
+  label : String,
+  args : Array[String],
+  code : Int32,
+  needle : String,
+) -> String raise {
+  let (actual, stdout, stderr) = run_cli(root, args)
+  check(
+    actual == code,
+    label +
+    ": expected exit " +
+    code.to_string() +
+    ", got " +
+    actual.to_string() +
+    " stdout=" +
+    stdout +
+    " stderr=" +
+    stderr,
+  )
+  if !needle.is_empty() {
+    check(
+      stdout.contains(needle) || stderr.contains(needle),
+      label + ": missing output \"" + needle + "\" in stdout=" + stdout,
+    )
+  }
+  stdout
+}
+
+///|
+fn cli_meta(entity_id : String) -> Array[String] {
+  [
+    "--actor", "alice", "--entity-type", "User", "--entity-id", entity_id,
+    "--occurred-at", "2026-12-29T10:00:00Z",
+  ]
+}
+
+///|
+async fn file_sha(path : String) -> String raise {
+  check(@fs.exists(path), "missing file: " + path)
+  let text = @fs.read_text(path)
+  sha256_text(text)
+}
+
+///|
+async fn run_checks(root : String, tmp_rel : String, tmp : String) -> Unit raise {
+  let before = tmp_rel + "/before.json"
+  let after = tmp_rel + "/after.json"
+  let after2 = tmp_rel + "/after2.json"
+  let bad_json = tmp_rel + "/bad.json"
+  let empty_key = tmp_rel + "/empty_key.json"
+  let cli_ledger = tmp_rel + "/cli.jsonl"
+  @fs.write_text(
+    tmp + "/before.json",
+    "{\"email\":\"old@example.com\",\"phone\":\"13800138000\",\"profile\":{\"level\":1,\"note\":\"SECRET-OLD\"},\"status\":\"pending\"}",
+  )
+  @fs.write_text(
+    tmp + "/after.json",
+    "{\"email\":\"new@example.com\",\"phone\":\"13900139000\",\"profile\":{\"level\":2,\"note\":\"SECRET-NEW\"},\"status\":\"paid\"}",
+  )
+  @fs.write_text(
+    tmp + "/after2.json",
+    "{\"email\":\"newer@example.com\",\"phone\":\"13900139000\",\"profile\":{\"level\":2,\"note\":\"SECRET-NEW\"},\"status\":\"paid\"}",
+  )
+  @fs.write_text(tmp + "/bad.json", "{\"email\":")
+  @fs.write_text(tmp + "/empty_key.json", "{\"\":{\"secret\":\"LEAK-EMPTY-KEY\"}}")
+
+  // help, demo, record help, and usage errors
+  let help_out = expect_exit(root, "help", ["help"], 0, "FieldTrail CLI")
+  check(help_out.contains("record"), "help should mention record")
+  ignore(expect_exit(root, "demo", [], 0, "FieldTrail v0.1 demo"))
+  ignore(expect_exit(root, "record help", ["record", "--help"], 0, "record 用法"))
+  ignore(expect_exit(root, "unknown command", ["unknown"], 2, "用法错误"))
+
+  // record create defaults to redaction; update uses ordered allow rules
+  let tmp_meta = [
+    "--actor", "alice", "--entity-type", "User", "--entity-id", "u-1",
+    "--occurred-at", "2026-12-29T10:00:00Z",
+  ]
+  let create_args = [
+    "record", cli_ledger, "--action", "create", "--reason", "audit run",
+    "--after", after, ..tmp_meta,
+  ]
+  let create_out = expect_exit(root, "record create", create_args, 0, "OK seq=1 hash=")
+  check(create_out.contains("path=" + cli_ledger), "record create path output")
+  let text1 = @fs.read_text(tmp + "/cli.jsonl")
+  check(!text1.contains("new@example.com"), "default create leaks email value")
+  check(!text1.contains("13800138000"), "default create leaks phone")
+  check(!text1.contains("13900139000"), "default create leaks phone new")
+  check(!text1.contains("SECRET-OLD"), "default create leaks old note")
+  check(!text1.contains("SECRET-NEW"), "default create leaks new note")
+  check(text1.contains("\"kind\":\"redacted\""), "default create must redact")
+  ignore(expect_exit(root, "verify create", ["verify", cli_ledger], 0, "OK records=1 head="))
+
+  let sha_before_update = file_sha(tmp + "/cli.jsonl")
+  let update_args = [
+    "record", cli_ledger, "--action", "update", "--reason", "",
+    "--before", before, "--after", after,
+    "--allow", "email", "--allow", "profile.level", "--allow", "status",
+    ..tmp_meta,
+  ]
+  let update_out = expect_exit(root, "record update", update_args, 0, "OK seq=2 hash=")
+  check(update_out.contains("path=" + cli_ledger), "record update path output")
+  let text2 = @fs.read_text(tmp + "/cli.jsonl")
+  check(text2.has_prefix(text1), "append must preserve old bytes")
+  check(
+    sha256_text(text1) == sha_before_update,
+    "ledger prefix SHA changed unexpectedly",
+  )
+  check(text2.contains("old@example.com"), "allowed old email missing")
+  check(text2.contains("new@example.com"), "allowed new email missing")
+  check(!text2.contains("13800138000"), "update leaks old phone")
+  check(!text2.contains("13900139000"), "update leaks new phone")
+  check(!text2.contains("SECRET-OLD"), "update leaks old note")
+  check(!text2.contains("SECRET-NEW"), "update leaks new note")
+  ignore(expect_exit(root, "verify update", ["verify", cli_ledger], 0, "OK records=2 head="))
+
+  // NOOP leaves bytes and SHA unchanged
+  let sha_before_noop = file_sha(tmp + "/cli.jsonl")
+  let noop_args = [
+    "record", cli_ledger, "--action", "update",
+    "--before", before, "--after", before,
+    "--allow", "email", "--allow", "profile.level", "--allow", "status",
+    ..tmp_meta,
+  ]
+  ignore(expect_exit(root, "record noop", noop_args, 0, "NOOP"))
+  check(
+    file_sha(tmp + "/cli.jsonl") == sha_before_noop,
+    "NOOP changed ledger bytes",
+  )
+
+  // Input errors exit 2 without changing existing ledger or creating missing file
+  let bad_ledger = tmp_rel + "/bad_input_ledger.jsonl"
+  let bad_create = [
+    "record", bad_ledger, "--action", "create", "--after", bad_json, ..tmp_meta,
+  ]
+  ignore(expect_exit(root, "bad json missing ledger", bad_create, 2, "VALUE_FILE_JSON"))
+  check(!@fs.exists(tmp + "/bad_input_ledger.jsonl"), "bad input created ledger")
+  let sha_before_bad = file_sha(tmp + "/cli.jsonl")
+  let bad_existing = [
+    "record", cli_ledger, "--action", "update",
+    "--before", before, "--after", bad_json, ..tmp_meta,
+  ]
+  ignore(expect_exit(root, "bad json existing ledger", bad_existing, 2, "VALUE_FILE_JSON"))
+  check(file_sha(tmp + "/cli.jsonl") == sha_before_bad, "bad JSON changed ledger")
+  let invalid_shape = [
+    "record", cli_ledger, "--action", "create",
+    "--before", before, "--after", after, ..tmp_meta,
+  ]
+  ignore(expect_exit(root, "invalid action shape", invalid_shape, 2, "用法错误"))
+  check(file_sha(tmp + "/cli.jsonl") == sha_before_bad, "invalid shape changed ledger")
+  let empty_actor = [
+    "record", cli_ledger, "--action", "update",
+    "--actor", "", "--entity-type", "User", "--entity-id", "u-1",
+    "--occurred-at", "2026-12-29T10:00:00Z",
+    "--before", before, "--after", after,
+  ]
+  ignore(expect_exit(root, "empty actor", empty_actor, 2, "用法错误"))
+  check(file_sha(tmp + "/cli.jsonl") == sha_before_bad, "empty actor changed ledger")
+
+  // Clean ledger for replay/report/checkpoint workflows
+  let clean = tmp_rel + "/clean.jsonl"
+  let clean_create = [
+    "record", clean, "--action", "create",
+    "--after", before,
+    "--allow", "email", "--allow", "profile.level", "--allow", "status",
+    ..tmp_meta,
+  ]
+  ignore(expect_exit(root, "clean create", clean_create, 0, "OK seq=1 hash="))
+  let clean_update = [
+    "record", clean, "--action", "update",
+    "--before", before, "--after", after,
+    "--allow", "email", "--allow", "profile.level", "--allow", "status",
+    ..tmp_meta,
+  ]
+  ignore(expect_exit(root, "clean update", clean_update, 0, "OK seq=2 hash="))
+  ignore(expect_exit(root, "clean verify", ["verify", clean], 0, "OK records=2 head="))
+
+  // Query and pagination output
+  let query_out = expect_exit(
+    root,
+    "query update page",
+    [
+      "query", clean, "--entity-type", "User", "--action", "update", "--limit", "1",
+      "--offset", "0",
+    ],
+    0,
+    "MATCHED total=1 offset=0 limit=1 returned=1",
+  )
+  let query_lines = query_out.split("\n").collect()
+  check(query_lines.length() == 2, "query output should have header and one event")
+  let query_event = @json.parse(query_lines[1]) catch {
+    _ => fail("query event line is not valid JSON")
+  }
+  check(query_out.contains("\"seq\":2"), "query returned wrong event")
+  ignore(query_event)
+  ignore(expect_exit(root, "query invalid offset", ["query", clean, "--offset", "-1"], 2, "offset"))
+  ignore(expect_exit(root, "query invalid path", ["query", clean, "--path", "a..b"], 2, "invalid path pattern"))
+
+  // Replay and reports
+  let replay_out = expect_exit(
+    root,
+    "replay clean",
+    ["replay", clean, "--entity-type", "User", "--entity-id", "u-1"],
+    0,
+    "\"deleted\":false",
+  )
+  let replay_json = @json.parse(replay_out) catch {
+    _ => fail("replay output is not valid JSON")
+  }
+  ignore(replay_json)
+  check(replay_out.contains("\"email\":\"new@example.com\""), "replay email missing")
+  check(replay_out.contains("\"profile.level\":2"), "replay level missing")
+  check(replay_out.contains("\"status\":\"paid\""), "replay status missing")
+  check(replay_out.contains("\"unknown_paths\":[\"phone\",\"profile.note\"]"), "replay unknown paths mismatch")
+  check(!replay_out.contains("13800138000"), "replay leaks old phone")
+  check(!replay_out.contains("13900139000"), "replay leaks new phone")
+  check(!replay_out.contains("SECRET-OLD"), "replay leaks old note")
+  check(!replay_out.contains("SECRET-NEW"), "replay leaks new note")
+  let report_json_out = expect_exit(root, "ledger report json", ["report", clean, "--format", "json"], 0, "\"report\":\"ledger\"")
+  let report_json = @json.parse(report_json_out) catch {
+    _ => fail("ledger report json invalid")
+  }
+  ignore(report_json)
+  check(report_json_out.contains("\"records\":2"), "ledger report count mismatch")
+  let entity_md = expect_exit(
+    root,
+    "entity report markdown",
+    ["report", clean, "--entity-type", "User", "--entity-id", "u-1"],
+    0,
+    "# FieldTrail Entity Audit Report",
+  )
+  check(entity_md.contains("- Deleted: false"), "entity report deleted status")
+  check(entity_md.contains("| email | \"new@example.com\" |"), "entity report known email")
+  check(!entity_md.contains("| phone |"), "entity report leaks phone as known field")
+  check(!entity_md.contains("13800138000"), "entity report leaks old phone value")
+  check(!entity_md.contains("13900139000"), "entity report leaks new phone value")
+  check(!entity_md.contains("SECRET-OLD"), "entity report leaks old note")
+  check(!entity_md.contains("SECRET-NEW"), "entity report leaks new note")
+
+  // Checkpoint workflow, extension, rollback, and path-alias safety
+  let cp_path = tmp_rel + "/clean.checkpoint.json"
+  let cp_out = expect_exit(
+    root,
+    "checkpoint save",
+    ["checkpoint", clean, cp_path],
+    0,
+    "OK records=2 seq=2 head=",
+  )
+  check(cp_out.contains("written=" + cp_path), "checkpoint wrote path output")
+  let cp_text = @fs.read_text(tmp + "/clean.checkpoint.json")
+  check(cp_text.contains("\"version\":1"), "checkpoint content missing version")
+  ignore(
+    expect_exit(
+      root,
+      "verify checkpoint",
+      ["verify", clean, "--checkpoint", cp_path],
+      0,
+      "anchored_records=2 unanchored=0",
+    ),
+  )
+  let extend_args = [
+    "record", clean, "--action", "update",
+    "--before", after, "--after", after2,
+    "--allow", "email", "--allow", "profile.level", "--allow", "status",
+    ..tmp_meta,
+  ]
+  ignore(expect_exit(root, "extend clean ledger", extend_args, 0, "OK seq=3 hash="))
+  ignore(
+    expect_exit(
+      root,
+      "verify old checkpoint extension",
+      ["verify", clean, "--checkpoint", cp_path],
+      0,
+      "anchored_records=2 unanchored=1",
+    ),
+  )
+  ignore(expect_exit(root, "update checkpoint", ["checkpoint", clean, cp_path], 0, "OK records=3 seq=3 head="))
+  ignore(
+    expect_exit(
+      root,
+      "verify updated checkpoint",
+      ["verify", clean, "--checkpoint", cp_path],
+      0,
+      "anchored_records=3 unanchored=0",
+    ),
+  )
+  let clean_text = @fs.read_text(tmp + "/clean.jsonl")
+  let clean_sha = sha256_text(clean_text)
+  ignore(
+    expect_exit(
+      root,
+      "checkpoint alias same path",
+      ["checkpoint", clean, clean],
+      2,
+      "UNSAFE_TARGET",
+    ),
+  )
+  check(file_sha(tmp + "/clean.jsonl") == clean_sha, "alias checkpoint changed ledger")
+  ignore(
+    expect_exit(
+      root,
+      "checkpoint alias dot path",
+      ["checkpoint", clean, tmp_rel + "/./clean.jsonl"],
+      2,
+      "UNSAFE_TARGET",
+    ),
+  )
+  check(file_sha(tmp + "/clean.jsonl") == clean_sha, "dot alias checkpoint changed ledger")
+  @fs.write_text(tmp + "/notes.txt", "keep this file\n")
+  ignore(
+    expect_exit(
+      root,
+      "checkpoint non-checkpoint target",
+      ["checkpoint", clean, tmp_rel + "/notes.txt"],
+      2,
+      "UNSAFE_TARGET",
+    ),
+  )
+  check(
+    @fs.read_text(tmp + "/notes.txt") == "keep this file\n",
+    "checkpoint overwrote non-checkpoint file",
+  )
+  ignore(
+    expect_exit(
+      root,
+      "verify missing checkpoint",
+      ["verify", clean, "--checkpoint", tmp_rel + "/missing.checkpoint.json"],
+      2,
+      "FILE_MISSING",
+    ),
+  )
+  @fs.write_text(tmp + "/bad.checkpoint.json", "{\"version\":1}")
+  ignore(
+    expect_exit(
+      root,
+      "verify malformed checkpoint",
+      ["verify", clean, "--checkpoint", tmp_rel + "/bad.checkpoint.json"],
+      1,
+      "FORMAT",
+    ),
+  )
+  let clean_lines = clean_text.split("\n").collect()
+  let rollback_text = clean_lines[0] + "\n" + clean_lines[1] + "\n"
+  @fs.write_text(tmp + "/rollback.jsonl", rollback_text)
+  ignore(
+    expect_exit(
+      root,
+      "verify rollback",
+      ["verify", tmp_rel + "/rollback.jsonl", "--checkpoint", cp_path],
+      1,
+      "ROLLBACK",
+    ),
+  )
+
+  // Delete action and deleted replay
+  let del_ledger = tmp_rel + "/delete.jsonl"
+  ignore(
+    expect_exit(
+      root,
+      "delete create",
+      [
+        "record", del_ledger, "--action", "create",
+        "--after", after,
+        "--allow", "email", "--allow", "profile.level", "--allow", "status",
+        ..cli_meta("u-del"),
+      ],
+      0,
+      "OK seq=1 hash=",
+    ),
+  )
+  ignore(
+    expect_exit(
+      root,
+      "delete action",
+      [
+        "record", del_ledger, "--action", "delete",
+        "--before", after,
+        "--allow", "email", "--allow", "profile.level", "--allow", "status",
+        ..cli_meta("u-del"),
+      ],
+      0,
+      "OK seq=2 hash=",
+    ),
+  )
+  let del_replay = expect_exit(
+    root,
+    "delete replay",
+    ["replay", del_ledger, "--entity-type", "User", "--entity-id", "u-del"],
+    0,
+    "\"deleted\":true",
+  )
+  check(!del_replay.contains("13800138000"), "delete replay leaks phone")
+  check(!del_replay.contains("SECRET-"), "delete replay leaks note")
+  ignore(expect_exit(root, "delete verify", ["verify", del_ledger], 0, "OK records=2 head="))
+
+  // Empty-key policy path must not collapse into a top-level allowed field
+  let empty_ledger = tmp_rel + "/empty_key.jsonl"
+  ignore(
+    expect_exit(
+      root,
+      "empty key record",
+      [
+        "record", empty_ledger, "--action", "create",
+        "--after", empty_key, "--allow", "secret",
+        ..cli_meta("u-empty"),
+      ],
+      0,
+      "OK seq=1 hash=",
+    ),
+  )
+  let empty_text = @fs.read_text(tmp + "/empty_key.jsonl")
+  check(!empty_text.contains("LEAK-EMPTY-KEY"), "empty key leaked allowed top-level secret")
+  check(!empty_text.contains("\"path\":\"secret\""), "empty key collapsed to top-level path")
+  check(empty_text.contains("0.secret"), "empty key path not encoded distinctly")
+  ignore(expect_exit(root, "empty key verify", ["verify", empty_ledger], 0, "OK records=1 head="))
+
+  // JSON nesting depth boundary through the real CLI
+  @fs.write_text(
+    tmp + "/deep_ok.json",
+    repeat_text("[", 512) + "0" + repeat_text("]", 512),
+  )
+  @fs.write_text(
+    tmp + "/deep_bad.json",
+    repeat_text("[", 513) + "0" + repeat_text("]", 513),
+  )
+  let deep_ok_ledger = tmp_rel + "/deep_ok.jsonl"
+  ignore(
+    expect_exit(
+      root,
+      "deep ok record",
+      [
+        "record", deep_ok_ledger, "--action", "create",
+        "--after", tmp_rel + "/deep_ok.json",
+        ..cli_meta("u-deep-ok"),
+      ],
+      0,
+      "OK seq=1 hash=",
+    ),
+  )
+  ignore(expect_exit(root, "deep ok verify", ["verify", deep_ok_ledger], 0, "OK records=1 head="))
+  let deep_bad_ledger = tmp_rel + "/deep_bad.jsonl"
+  ignore(
+    expect_exit(
+      root,
+      "deep bad record",
+      [
+        "record", deep_bad_ledger, "--action", "create",
+        "--after", tmp_rel + "/deep_bad.json",
+        ..cli_meta("u-deep-bad"),
+      ],
+      2,
+      "VALUE_FILE_JSON",
+    ),
+  )
+  check(!@fs.exists(tmp + "/deep_bad.jsonl"), "deep bad input created ledger")
+
+  // Corrupt ledger and tampered chain: failures preserve bytes
+  @fs.write_text(tmp + "/bad_ledger.jsonl", "{\"version\":1\n")
+  let bad_ledger_sha = file_sha(tmp + "/bad_ledger.jsonl")
+  ignore(expect_exit(root, "verify malformed ledger", ["verify", tmp_rel + "/bad_ledger.jsonl"], 1, "FORMAT"))
+  ignore(
+    expect_exit(
+      root,
+      "record on malformed ledger",
+      [
+        "record", tmp_rel + "/bad_ledger.jsonl", "--action", "create",
+        "--after", after, ..tmp_meta,
+      ],
+      1,
+      "FORMAT",
+    ),
+  )
+  check(file_sha(tmp + "/bad_ledger.jsonl") == bad_ledger_sha, "malformed ledger changed")
+  let tampered = replace_first(text2, "\"actor\":\"alice\"", "\"actor\":\"mallory\"")
+  check(tampered != text2, "tamper replacement failed")
+  @fs.write_text(tmp + "/tampered.jsonl", tampered)
+  let tampered_sha = file_sha(tmp + "/tampered.jsonl")
+  ignore(expect_exit(root, "verify tampered chain", ["verify", tmp_rel + "/tampered.jsonl"], 1, "HASH_MISMATCH"))
+  ignore(
+    expect_exit(
+      root,
+      "record on tampered chain",
+      [
+        "record", tmp_rel + "/tampered.jsonl", "--action", "create",
+        "--after", after, ..tmp_meta,
+      ],
+      1,
+      "HASH_MISMATCH",
+    ),
+  )
+  check(file_sha(tmp + "/tampered.jsonl") == tampered_sha, "tampered ledger changed")
+
+  // No temporary files may remain anywhere in the CLI workspace
+  for name in @fs.readdir(tmp) {
+    check(!name.has_suffix(".tmp"), "leftover temp file: " + name)
+  }
+}
+
+///|
+async fn main {
+  let root = find_root()
+  let tmp_rel = ".audit-cli-tmp"
+  let tmp = root + "/" + tmp_rel
+  @fs.remove(tmp, recursive=true, allow_missing=true)
+  @fs.mkdir(tmp, recursive=true)
+  let outcome : Result[Unit, String] = try {
+    run_checks(root, tmp_rel, tmp)
+    Ok(())
+  } catch {
+    error => Err(error.to_string())
+  }
+  @fs.remove(tmp, recursive=true, allow_missing=true)
+  match outcome {
+    Ok(_) => println("CLI black-box audit: ALL CHECKS PASSED")
+    Err(message) => fail("CLI black-box audit failed: " + message)
+  }
+}
