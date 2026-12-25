@@ -73,10 +73,11 @@ moon run cmd/main -- verify "C:\path with spaces\audit.jsonl"
 - 锚定错误：
   - `ROLLBACK`（尾部截断/回滚）
   - `ANCHOR_MISMATCH`（分叉/整链改写重算）
-  - `INVALID_CHECKPOINT`（无效检查点）
+  - `INVALID_CHECKPOINT`（锚点结构无效）
   - 链本身错误优先于锚点错误
-- 缺参数、多参数、未知选项或文件 I/O 失败输出用法/`ERROR code=IO ...`，退出 2。
-- 检查点文件缺失：`ERROR code=CHECKPOINT_FILE_MISSING ...`，退出 2。
+- 缺参数、多参数、未知选项或账本文件 I/O 失败输出用法/`ERROR code=FILE_IO message=...`，退出 2。
+- 检查点文件缺失：`ERROR code=FILE_MISSING message=checkpoint file not found: ...`，退出 2。
+- 检查点文件读取 I/O 失败：`ERROR code=FILE_IO message=...`，退出 2；检查点格式错误：`ERROR code=FORMAT message=invalid checkpoint: ...`，退出 1。
 - `verify` 只读取，不修改任何文件。旧检查点后追加记录会正常输出 `unanchored=<n>`，不会误报为完全已锚定。
 
 ## query
@@ -138,11 +139,11 @@ moon run cmd/main -- report <ledger> --entity-type <type> --entity-id <id> [--fo
 moon run cmd/main -- checkpoint <ledger> <checkpoint-file>
 ```
 
-- 先从已验证账本生成检查点，再通过 `save_checkpoint_file_for_ledger` 原子保存；只写检查点文件，不改账本。
+- 先从已验证账本生成检查点，再通过 `save_checkpoint_file_for_ledger` 保存；只写检查点文件，不改账本。
 - 成功输出：`OK records=<n> seq=<n> head=<hash> written=<path>`，退出 0。
 - 账本坏/格式错退出 1 且不写检查点；文件 I/O 或保存失败退出 2。
-- 检查点目标解析后指向账本（含相同路径、`.`/`..`、相对/绝对、符号链接、空格、大小写别名）或已有目标不是合法检查点文件时，输出 `ERROR code=UNSAFE_TARGET message=...` 并退出 2；绝不修改账本或已有非检查点文件，也不留下 `.tmp`。
-- 已有合法检查点文件允许原子更新；新增/更新使用同目录临时文件 + `rename`。
+- 检查点目标解析后指向账本（含相同路径、`.`/`..`、相对/绝对、符号链接、空格、大小写别名）或已有目标不是合法检查点文件时，输出 `ERROR code=UNSAFE_TARGET message=unsafe checkpoint target: ...` 并退出 2；绝不修改账本或已有非检查点文件，也不留下 `.tmp`。
+- 已有合法检查点文件允许原子更新；新增/更新使用同目录临时文件 + `rename`（未做 fsync，不能承诺断电持久性）。
 - 检查点只包含元数据，不包含业务值、路径、actor、实体或原因。
 - 更新顺序与信任边界：先可靠保存账本，再保存新检查点；`append_to_file`/`record` 不会自动更新检查点文件。本地检查点不能抵抗同时替换两个文件的攻击，应放到调用方控制的外部可信位置（例如只读存储、CI artifact、外部锚定或后续签名）。
 
@@ -155,6 +156,7 @@ moon run cmd/main -- record <ledger> --actor <actor> --action create|update|dele
 ### 参数与动作形状
 
 - `--actor`、`--action`、`--entity-type`、`--entity-id`、`--occurred-at` 必填且非空；`--action` 只允许 `create`/`update`/`delete`。
+- **元数据不受 Policy 脱敏**：`--actor`、`--occurred-at`、`--entity-type`、`--entity-id`、`--reason` 始终进入事件与哈希；`--reason` 是自由文本，不得放入密码、Token 或客户隐私。
 - `--occurred-at` 完全来自参数，不读取当前时间或随机数。
 - `--reason` 缺失时为 `None`（规范事件省略该字段）；显式 `--reason ""` 为 `Some("")` 并保存为空字符串。
 - 单值选项（元数据、`--reason`、`--before`、`--after`）重复出现是用法错误，退出 2。
@@ -171,9 +173,9 @@ moon run cmd/main -- record <ledger> --actor <actor> --action create|update|dele
 ### JSON 输入文件
 
 - `--before`/`--after` 文件按 UTF-8 读取并用 `parse_json` 严格解析为 `Value`。
-- 文件缺失：`ERROR code=INPUT_MISSING flag=<flag> message=...`，退出 2。
-- 读取失败：`ERROR code=INPUT_IO flag=<flag> message=...`，退出 2。
-- JSON 语法错误或不支持的值（如浮点数）：`ERROR code=INPUT_JSON flag=<flag> path=<path> offset=<offset> message=<reason>`，退出 2。
+- 文件缺失：`ERROR code=VALUE_FILE_MISSING flag=<flag> message=value file not found: <path>`，退出 2。
+- 读取失败：`ERROR code=VALUE_FILE_IO flag=<flag> message=...`，退出 2。
+- JSON 语法错误或不支持的值（如浮点数）：`ERROR code=VALUE_FILE_JSON flag=<flag> message=invalid JSON in "<path>" at offset <n>: <reason>`，退出 2。
 - 任何输入错误都发生在写入前，不会改动账本。
 
 ### 策略规则
@@ -181,17 +183,19 @@ moon run cmd/main -- record <ledger> --actor <actor> --action create|update|dele
 - `--allow`、`--omit`、`--redact` 可重复，按命令行出现顺序调用 `Policy::with_rule`；后面的规则覆盖前面的规则。
 - 没有任何规则时默认 `Redact`。
 - `*` 匹配一个路径段，`**` 匹配零个或多个路径段；字段名里的字面点写成 `\.`。
-- 示例：`--allow ** --redact secret`（先允许全部，再把 `secret` 改为脱敏）；`--redact * --allow email`（先全部脱敏，再单独允许 `email`）。
-- 策略在构造事件和计算哈希前应用，未被规则允许的原值不会出现在 stdout、账本 JSONL 或报告中；`--reason` 是调用方显式提供的审计原因，可保存。
+- 对象值的 `Added`/`Removed`/`Changed` 会递归展开到子字段叶路径，每个叶路径独立应用策略；父路径 `Allow` 不能越过子路径更具体的 `Redact`/`Omit`。
+- 示例：`--allow ** --redact profile.note` 会保留 `profile.level` 等允许字段，只把 `profile.note` 记为 `redacted`；`--allow ** --omit profile.note` 则连 `profile.note` 路径都不留；`--redact * --allow profile.level` 让 `profile.level` 覆盖默认脱敏。
+- 数组按整体原子值处理，数组内嵌对象的字段不是 FieldTrail 路径，不能按数组元素套用子路径规则；含敏感内容的数组请对数组路径整体 `Redact`/`Omit`。
+- 策略在构造事件和计算哈希前应用，未被规则允许的原值不会出现在 stdout、账本 JSONL 或报告中。`Redacted(path)` 仍会保留字段路径并暴露字段存在性；如需隐藏字段名，应使用 `--omit`；元数据仍始终保存。
 
 ### 输出与文件行为
 
 - 成功：`OK seq=<seq> hash=<hash> path=<ledger>`，退出 0。
 - 无变化或所有变化被 `Omit` 丢弃：`NOOP path=<ledger> action=<action> reason=no-changes`，退出 0；已有账本字节不变，不存在的账本文件及其缺失父目录不会被创建。
-- 真正写入新事件时复用 `record_to_file` → `append_to_file` 原子替换并续链；目标账本父目录缺失会递归创建。
+- 真正写入新事件时复用 `record_to_file` → `append_to_file` 临时文件 + `rename` 替换并续链；目标账本父目录缺失会递归创建。
 - 已有账本格式或哈希链损坏时退出 1，原文件保持不变，不留下 `.tmp`。
 - 用法/输入/I/O 错误退出 2。
-- record 只追加到目标账本末尾，不改写旧记录；文件存储仍是单写者模型。
+- record 只追加到目标账本末尾，不改写旧记录；文件存储仍是单写者模型，每次追加读取、校验并整体重写完整账本 O(n)，适合小/中型账本。临时文件固定为 `<path>.tmp`，未做 fsync，不能承诺断电/掉盘后的持久性。
 
 ### record 快速示例
 
@@ -283,7 +287,8 @@ $ moon run cmd/main -- report cli_valid.jsonl --entity-type User --entity-id u-1
 | 未知命令、未知选项、缺参数 | 用法错误，退出 2 |
 | 账本 JSONL 语法/结构错误 | `ERROR code=FORMAT line=... offset=...`，退出 1 |
 | 哈希链断号/改值/前序哈希不匹配 | `ERROR code=<VERIFY_CODE> seq=...`，退出 1 |
-| 检查点目标指向账本或已有非检查点文件 | `ERROR code=UNSAFE_TARGET message=...`，退出 2 |
+| 检查点目标指向账本或已有非检查点文件 | `ERROR code=UNSAFE_TARGET message=unsafe checkpoint target: ...`，退出 2 |
+| 检查点文件缺失 / I/O / 格式错误 | `FILE_MISSING`（退出 2）/ `FILE_IO`（退出 2）/ `FORMAT`（退出 1） |
 | record 的 action 与 before/after 组合错误 | 用法错误，退出 2 |
-| record 的 JSON 输入缺失/坏语法/浮点 | `ERROR code=INPUT_*`，退出 2 |
-| 文件读取或写入 I/O 失败 | `ERROR code=IO message=...` 或 `FILE_IO`，退出 2 |
+| record 的 JSON 输入缺失/坏语法/浮点 | `ERROR code=VALUE_FILE_MISSING` / `VALUE_FILE_IO` / `VALUE_FILE_JSON`，退出 2 |
+| 文件读取或写入 I/O 失败 | `ERROR code=FILE_IO message=...`，退出 2 |

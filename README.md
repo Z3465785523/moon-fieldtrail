@@ -5,14 +5,14 @@
 [![check](https://github.com/Z3465785523/moon-fieldtrail/actions/workflows/stable_check.yml/badge.svg)](https://github.com/Z3465785523/moon-fieldtrail/actions/workflows/stable_check.yml)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
-`v0.1` 可运行实现：提供默认脱敏审计事件、SHA-256 哈希链、原子 JSONL 账本文件以及 verify/query/replay/checkpoint/report/record 工作流。文件存储为单写者模型，安全边界与限制见下文。
+`v0.1` 可运行实现：提供默认脱敏审计事件、SHA-256 哈希链、JSONL 账本文件以及 verify/query/replay/checkpoint/report/record 工作流。文件存储为单写者模型，适合小/中型账本，安全边界与限制见下文。
 
 ## 为什么是 FieldTrail
 
-- **默认拒绝脱敏**：字段未被规则明确允许时默认 `Redact`，敏感原值不进入事件、哈希输入、JSONL 或报告。
-- **安全差异**：嵌套对象递归比较为稳定字段路径，字段名中的 `.` 和 `\` 会转义，数组按整体比较。
+- **默认拒绝脱敏**：字段未被规则明确允许时默认 `Redact`，敏感原值不进入事件、哈希输入、JSONL 或报告；包含对象的整体变化会递归按子字段路径应用策略，父路径 `Allow` 不能越过子路径的 `Redact`/`Omit`。
+- **安全差异**：嵌套对象递归比较为稳定字段路径，字段名中的 `.` 和 `\` 会转义；数组按整体原子值处理，不能按数组元素单独套用路径规则。
 - **规范化事件与 SHA-256 链**：每条事件包含前序哈希和自身哈希，能发现改值、删记录、调序和断号。
-- **可验证的 JSONL 文件**：读取后严格解码并校验整条链；追加与保存使用同目录临时文件 + `rename` 原子替换，坏账本拒绝写入。
+- **可验证的 JSONL 文件**：读取后严格解码并校验整条链；追加与保存使用同目录临时文件 + `rename` 替换，坏账本拒绝写入；每次追加会读取、校验并整体重写文件，成本随账本大小线性增长。
 - **显式未知的状态重建**：`replay` 只重建可确定字段，脱敏路径进入 `unknown_paths`，从不猜测原值；冲突与缺失单独报告。
 - **外部锚点检测截断与回滚**：轻量检查点只保存元数据，可检测尾部截断（`ROLLBACK`）和分叉/整链改写（`ANCHOR_MISMATCH`）。
 
@@ -30,7 +30,7 @@ moon run cmd/main -- help
 当前实测测试结果：
 
 ```text
-Total tests: 192, passed: 192, failed: 0.
+Total tests: 206, passed: 206, failed: 0.
 ```
 
 演示会创建一条 `User` 更新事件：`email`、`profile.level`、`status` 保留新旧值，`phone`、`profile.note` 只留下 `redacted`；随后验证通过，并演示篡改 `actor` 后检出 `HASH_MISMATCH`。完整单行 JSONL 事件见 [docs/CLI.md](docs/CLI.md)，末尾关键输出如下：
@@ -46,7 +46,7 @@ DETECTED code=HASH_MISMATCH seq=1
 
 | 想验证什么 | 运行什么 | 看到什么 |
 | --- | --- | --- |
-| 测试基线 | `moon test` | `Total tests: 192, passed: 192, failed: 0.` |
+| 测试基线 | `moon test` | `Total tests: 206, passed: 206, failed: 0.` |
 | 默认脱敏与篡改检测 | `moon run cmd/main` | 敏感字段仅 `redacted`；校验输出 `OK`，篡改后 `HASH_MISMATCH` |
 | 命令与退出码全貌 | `moon run cmd/main -- help` | demo/verify/query/replay/report/checkpoint/record 用法 |
 | `record` 详细规则 | `moon run cmd/main -- record --help` | 动作形状、策略顺序与退出码 |
@@ -59,10 +59,10 @@ DETECTED code=HASH_MISMATCH seq=1
 | --- | --- | --- |
 | Value / 严格 JSON | 统一 Null/Bool/Int64/String/Array/Object；严格解析带偏移诊断；确定性编码；不支持浮点 | [API](docs/API.md) |
 | 差异与路径 | `diff_values` / `raw_changes_for` 生成 `Added`/`Removed`/`Changed` 路径 | [API](docs/API.md) |
-| Policy 脱敏 | `Allow`/`Redact`/`Omit`，支持 `*`/`**`，后规则覆盖前规则，默认 `Redact` | [API](docs/API.md) / [DESIGN](docs/DESIGN.md) |
+| Policy 脱敏 | `Allow`/`Redact`/`Omit`，支持 `*`/`**`，后规则覆盖前规则，默认 `Redact`；对象变化按叶路径递归判断，数组按整体值 | [API](docs/API.md) / [DESIGN](docs/DESIGN.md) |
 | 事件与哈希链 | 规范事件 JSON、SHA-256、`prev_hash`、`verify` 完整性校验 | [API](docs/API.md) / [DESIGN](docs/DESIGN.md) |
 | 编解码与 JSONL | `parse_event_json`、`decode_events_jsonl`、`events_to_jsonl` 严格往返 | [API](docs/API.md) |
-| 文件存储与续写 | 原子保存、追加前校验链、No-op 不写文件、缺失父目录仅在写入时创建 | [API](docs/API.md) / [DESIGN](docs/DESIGN.md) |
+| 文件存储与续写 | 同目录临时文件 + `rename`；追加前校验链、No-op 不写文件、缺失父目录仅在写入时创建；单写者、O(n) 整文件重写 | [API](docs/API.md) / [DESIGN](docs/DESIGN.md) |
 | 查询与分页 | 实体/actor/action/seq 区间/路径过滤，`offset`/`limit`，深拷贝结果 | [API](docs/API.md) / [CLI](docs/CLI.md) |
 | 状态重建 | 已知字段、空对象、未知/脱敏路径、删除状态、冲突与缺失 issues | [API](docs/API.md) |
 | 检查点与锚定 | 轻量元数据锚点、`ROLLBACK`/`ANCHOR_MISMATCH`、路径别名保护 | [API](docs/API.md) / [CLI](docs/CLI.md) |
@@ -107,11 +107,14 @@ docs/      分层文档：CLI、API、设计、开发与维护
 ## 安全边界与限制
 
 - 默认脱敏字段无法从审计事件还原；`replay` 遇到未知路径只报告未知，不猜测原值，`Redacted` 不会被后续 `Allow` 恢复。
+- **元数据不受 Policy 脱敏**：`actor`、`occurred_at`、`entity_type`、`entity_id`、`reason` 始终进入事件与哈希；`reason` 是自由文本，不得放入密码、Token 或客户隐私。
+- **`Redacted(path)` 会保留字段路径**，会暴露字段存在性；如需连字段名也不记录，请在写入前使用 `Omit`（但元数据仍始终保存）。
+- 数组按整体值处理，数组内嵌对象的字段不会按路径规则拆分；含敏感内容的数组应对数组路径整体 `Redact`/`Omit`。
 - 哈希链能发现链内篡改，但不能单独证明尾部未被截断或整条链未被重写；需要外部可信锚点。
 - 本地检查点不可信，需要放到只读存储、CI artifact 或外部锚定位置；应先把账本可靠保存，再保存新检查点。
 - `actor`、时间、原因由调用方提供，FieldTrail 只负责记录，不证明身份真实性。
-- 文件存储是单写者模型，不协调多进程并发写入；不支持浮点数。
-- v0.1 不实现分段文件日志、数据库、Web 服务、登录鉴权、数字签名、分布式共识或法律合规认证。
+- 文件存储是单写者模型，不协调多进程并发写入；追加每次读取、校验并整体重写 O(n)，适合小/中型账本。临时文件固定为 `<path>.tmp`，未显式执行 fsync/目录 fsync，`rename` 只保证模型内不暴露半写入目标，不承诺断电或掉盘后的持久性。
+- 不支持浮点数；v0.1 不实现分段文件日志、数据库、Web 服务、登录鉴权、数字签名、分布式共识或法律合规认证。
 
 ## 文档
 

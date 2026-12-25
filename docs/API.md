@@ -151,7 +151,11 @@ let applied = policy.apply(changes)
 - 规则按声明/加入顺序匹配，后面的规则覆盖前面的规则。
 - `Allow` 保留原值；`Redact` 只留下路径和 `"kind":"redacted"`；`Omit` 整条丢弃。
 - 脱敏发生在事件构造、哈希和序列化之前；已经 `Redacted` 的变化不会被后面的 `Allow` 恢复明文。
-- 如果允许整个对象路径且对象作为整体被修改/新增，对象内容会一并保留；应优先只允许具体标量字段路径。
+- 包含非空对象的 `Added`/`Removed`/`Changed` 会在策略层递归展开到子字段叶路径（对象键按字典序），每个叶路径独立应用 `decision_for`；父路径规则不会替代子路径决策。例如 `** Allow` + `profile.note Redact` 会保留 `profile.level`、只把 `profile.note` 记为 `Redacted`；`Omit` 子路径不会出现在事件中。
+- 对象与标量/数组/Null 之间的 Update 转换会拆成旧对象叶变化、新对象叶变化和一个父路径原子变化：旧对象侧为 `Changed(path, {}, newScalar)` 时，before 是空对象占位（表示已移除子字段之后的父容器），不会携带被脱敏的旧值。
+- 空对象和数组是原子值：路径规则作用于其自身路径；数组内部对象字段不是 FieldTrail 路径，不能按 `arr.*`/`arr.note` 拆分，含敏感数组请对数组路径整体 `Redact`/`Omit`。
+- **元数据永远不受 Policy 脱敏**：`actor`、`occurred_at`、`entity_type`、`entity_id`、`reason` 始终进入事件与哈希；`reason` 不得含密码、Token 或客户隐私。`Redacted(path)` 保留字段路径，会暴露字段存在性；需隐藏字段名应在写入前使用 `Omit`。
+- `apply_policy` 直接调用也会递归展开对象并保证子规则生效；输入中已为 `Redacted` 的变化不会被 `Allow` 恢复。
 - `Policy::from_rules` 与 `Policy::with_rules` 复制输入数组并保持顺序，调用方后续修改数组不会改变策略。
 
 ## 审计事件与编解码
@@ -245,9 +249,11 @@ let summary = ledger.verify()
 let jsonl = ledger.to_jsonl()
 ```
 
-- `Ledger::append` 计算原始变化、应用策略、生成事件并计算哈希；没有变化时返回 `None`（不分配 seq、不改变头哈希）。
-- `append_redacted` 接受调用方已脱敏的变化；空列表为 no-op。
+- `Ledger::append` 计算原始变化、应用策略、生成事件并计算哈希；没有变化时返回 `None`（不分配 seq、不改变头哈希）。该兼容 API 要求合法的 action/before/after 形状；非法组合也会返回 `None`，新代码应使用 `Ledger::try_append(meta, before, after, policy) -> Result[AuditEvent?, AppendError]`。
+- `Ledger::try_append` 先执行共享的 `validate_action_payload(action, before, after)`：非法组合返回 `AppendError::InvalidActionPayload(message)`，合法无变化返回 `Ok(None)`，合法写入返回 `Ok(Some(event))`；账本不变。
+- `append_redacted` 接受调用方已脱敏的变化；空列表为 no-op。非空对象 payload 因无法携带逐子字段策略决策会 fail-closed 为路径级 `Redacted(path)`；标量、数组和空对象保持原样。
 - `Ledger::from_events(events)` 先执行 `verify`，只接受有效链（空数组合法），否则返回 `VerifyError`。
+- `AppendError` 提供 `code()`（`INVALID_ACTION_PAYLOAD` 或底层 `FileStoreError::code()`）、`message()`、`store_error()`。
 - `Ledger::events()`、`history(...)`、`from_events(...)`、`append`/`append_redacted`、`draft_event`、`with_computed_hash`、`decode_event`、`append_to_file` 的公开事件边界做递归深拷贝。
 - 自由函数 `verify(events)` 返回 `Result[VerifySummary, VerifyError]`；`VerifySummary { records, head_hash }`；`VerifyError { code, seq, message }`。
 
@@ -266,11 +272,12 @@ let appended = @fieldtrail.append_to_file(
 - UTF-8 JSONL，每行一条规范事件；非空账本末尾带一个换行。
 - 空文件是合法空账本；读取不存在的文件返回 `FileStoreError::FileIo`。
 - `save_ledger_file` 与 `append_to_file` 使用同目录临时文件 + `rename` 原子替换，失败时不会把旧文件当成已成功更新，并尽力清理临时文件。
-- `append_to_file` 对已有文件先严格解码并 `verify`，验证通过后才计算新事件并整体原子替换写入；损坏或被篡改的文件返回 `FileStoreError::Format` / `FileStoreError::Chain`，原文件内容保持不变。
+- `append_to_file` 对已有文件先严格解码并 `verify`，验证通过后才计算新事件并整体原子替换写入；损坏或被篡改的文件返回 `FileStoreError::Format` / `FileStoreError::Chain`，原文件内容保持不变。该兼容 API 对非法 action 形状也表现为 no-op；新代码应使用 `try_append_to_file(path, meta, before, after, policy) -> Result[AuditEvent?, AppendError]`，它会在读取或触碰文件前校验 action payload，非法输入返回 `InvalidActionPayload`，合法无变化返回 `Ok(None)`，缺失文件不会被创建。
 - 若目标文件不存在且父目录缺失，仅在确实产生新事件并写入时递归创建父目录；无变化时不创建目录或文件。
 - 无变化或被 `Omit` 全部丢弃时返回 `Ok(None)`，不写文件、不改动已有字节；不存在的文件在无变化时也不会被创建。
-- 文件存储按单写者设计，不支持多进程并发写入；并发写可能互相覆盖。
-- `FileStoreError`：`FileIo(message)`、`Format(JsonlDecodeError)`、`Chain(VerifyError)`，提供 `message()`。
+- 文件存储按单写者设计，不支持多进程并发写入；并发写可能互相覆盖。`append_to_file` 每次读取、解码、校验、深拷贝并整体重写完整文件，时间/空间成本随记录数 O(n) 增长，适合小/中型账本。
+- 保存/追加使用同目录临时文件 `<path>.tmp` + `rename`，只保证模型内不暴露半写入目标并保护失败时的旧文件；未显式执行 fsync/目录 fsync，不能承诺断电或掉盘后的持久性；固定临时文件名也依赖单写者假设，异常退出可能留下 `.tmp`。
+- `FileStoreError`：`FileIo(message)`、`Format(JsonlDecodeError)`、`Chain(VerifyError)`，提供 `code()` 与 `message()`；`code()` 返回 `FILE_IO`、`FORMAT` 或底层 verify 错误码（如 `HASH_MISMATCH`）。
 
 ## 查询与分页
 
@@ -372,7 +379,7 @@ let loaded = @fieldtrail.read_checkpoint_file("audit.checkpoint.json")?
 - `encode_checkpoint` 输出确定性单行紧凑 JSON，固定字段顺序 `version`、`seq`、`records`、`head_hash`，无结尾换行；`parse_checkpoint` 严格拒绝缺字段、多余字段、错类型、重复键、尾随垃圾、非法字段。
 - `save_checkpoint_file` 验证后写入 `encode_checkpoint + "\n"`，同目录临时文件 + `rename` 原子替换。
 - `save_checkpoint_file_for_ledger` 额外保护账本：解析账本与目标真实路径（覆盖 `.`/`..`、相对/绝对路径、符号链接、空格和大小写别名）并拒绝目标指向账本；已有目标必须已经是合法检查点文件，否则返回 `CheckpointTargetUnsafe`（`code() == "UNSAFE_TARGET"`）且不写字节、不留 `.tmp`；已有合法检查点可原子更新。
-- `read_checkpoint_file` 区分 `CheckpointFileMissing`、`CheckpointFileIo`、`CheckpointFormat` 与 `CheckpointTargetUnsafe`。
+- `read_checkpoint_file` 只返回 `CheckpointFileMissing`、`CheckpointFileIo` 与 `CheckpointFormat`；`CheckpointTargetUnsafe`（`code() == "UNSAFE_TARGET"`）只由 `save_checkpoint_file_for_ledger` 返回。
 - 更新顺序：先可靠保存账本，再保存新检查点；`append_to_file`/`record` 不自动生成或更新检查点。本地检查点不能抵抗同时替换两个文件的攻击，需要外部可信位置。
 
 ## 审计报告
@@ -436,7 +443,8 @@ let outcome = request.execute()?
 
 - `RecordRequest::validate()` 只校验非空元数据与 action/before/after 形状，不触碰文件。
 - `RecordRequest::execute()` 等价于 `record_to_file`；先校验，再调用现有 `append_to_file`。
-- 元数据字段 `actor`、`occurred_at`、`entity_type`、`entity_id` 必须非空；`reason` 可为 `None` 或空字符串。
+- 元数据字段 `actor`、`occurred_at`、`entity_type`、`entity_id` 必须非空；`reason` 可为 `None` 或空字符串。**元数据不受 Policy 脱敏**，始终进入事件与哈希；`reason` 不得含密码、Token 或客户隐私。
+- `record_to_file` 与 `RecordRequest::execute` 使用共享的 `validate_action_payload`，非法形状返回 `InvalidRecordInput`；`RecordOutcome::NoChange` 只在合法输入但无变化时返回。
 - 负载规则：`Create` 仅允许 `after`；`Update` 必须同时有 `before`/`after`；`Delete` 仅允许 `before`。
 - `RecordOutcome`：`Recorded(AuditEvent)` 或 `NoChange`；`event()` 返回事件副本（NOOP 为 `None`），`is_no_change()` 判断空操作。
 - `RecordError`：`InvalidRecordInput(message)` 或 `RecordFile(FileStoreError)`；提供 `code()`、`message()`、`store_error()`。
@@ -446,4 +454,4 @@ let outcome = request.execute()?
 
 - `sha256_hex(text)`：UTF-8 文本的小写十六进制 SHA-256。
 - `compute_event_hash(event)` / `with_computed_hash(event)`：规范 payload 摘要与事件封口。
-- `FileStoreError::message()`、`EventLoadError::message()`、`QueryError::message()`、`AnchorError::code()` / `message()`、`CheckpointFileError::code()` / `message()`、`RecordError::code()` / `message()`、`ValueFileError::code()` / `message()` 均用于生成可读诊断，不包含未授权敏感值。
+- `FileStoreError::code()` / `message()`、`AppendError::code()` / `message()` / `store_error()`、`EventLoadError::message()`、`QueryError::message()`、`AnchorError::code()` / `message()`、`CheckpointFileError::code()` / `message()`、`RecordError::code()` / `message()`、`ValueFileError::code()` / `message()` / `path()` / `is_missing()` 均用于生成可读诊断，不包含未授权敏感值。

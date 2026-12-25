@@ -17,9 +17,9 @@
 
 - 版本：`0.1.0`（v0.1 可运行实现）
 - 分支：`main`
-- 当前测试数：`Total tests: 192, passed: 192, failed: 0.`
+- 当前测试数：`Total tests: 206, passed: 206, failed: 0.`
 - 支持目标：`wasm`、`native`、`llvm`（模块声明 `supported_targets = "+wasm+native+llvm"`）
-- 生产代码规模（保守口径）：raw 5219 行，非空 4982 行，非空非注释 4501 行
+- 生产代码规模（保守口径）：raw 5480 行，非空 5228 行，非空非注释 4695 行
 - 许可证：Apache-2.0
 - 第三方依赖：`gmlewis/sha256@0.18.3`（传递依赖 `gmlewis/base64`），未引入其他新第三方依赖
 
@@ -38,14 +38,18 @@
 | W6 | 确定性账本/实体审计报告与 CLI 工作流 | `9023faf`、`3707b3a` |
 | 复核修复 | 检查点路径别名覆盖账本修复 | `65ee6ec`：从字符串比较改为真实路径比较，拒绝 `.`/`..`、相对/绝对、空格、大小写等别名及已有非检查点目标，增加 `UNSAFE_TARGET` 与回归测试 |
 | W7 | `record` CLI、record/value-file 库 API、确定性集成属性测试、最终文档与规模收口 | `50b507e`、`dab1ff1`、`d465939` |
-| 文档重构 | 精简 README，拆分 CLI/API/DESIGN/DEVELOPMENT 文档 | 当前文档提交（不改生产代码/API/测试） |
+| 文档重构 | 精简 README，拆分 CLI/API/DESIGN/DEVELOPMENT 文档 | `df7cb06`、`88add73` |
+| 安全复核 P0 | 修复 Update 整对象变化绕过子字段策略；对象变化递归按叶路径应用 Policy；`append_redacted` 非空对象 fail-closed；新增 12 个安全回归测试 | `264e6a6` `fix(policy): enforce nested redaction on whole-object changes` |
+| 安全复核 P1 | 新增 checked append API（`try_append`/`try_append_to_file`/`validate_action_payload`/`AppendError`）；统一 CLI 与库错误码；明确元数据不脱敏、Redacted 路径存在性、O(n) 单写者/无 fsync 等边界；更新文档与回归测试 | 本轮文档/API 收尾提交 |
 
 关键决策：
 
-- **默认拒绝脱敏**：Policy 默认 `Redact`，规则按顺序后者覆盖前者，脱敏发生在哈希与存储之前。
+- **默认拒绝脱敏**：Policy 默认 `Redact`，规则按顺序后者覆盖前者，脱敏发生在哈希与存储之前。对象值的整体变化在策略层递归展开为子字段叶路径，父路径 Allow 不会越过子路径 Redact/Omit；数组是原子值。
+- **元数据边界**：`actor`、`occurred_at`、`entity_type`、`entity_id`、`reason` 不受 Policy 脱敏；`reason` 由调用方保证不含秘密；`Redacted(path)` 仍保留路径并暴露字段存在性。
 - **规范事件和哈希链**：事件固定字段顺序，哈希覆盖除 `hash` 外的规范 payload，首条 `prev_hash` 为全 0。
 - **深拷贝边界**：账本、查询、重放、事件解码等公开边界返回独立副本，避免调用方修改共享 `Value`。
-- **失败不破坏数据**：文件写入使用同目录临时文件 + `rename`；追加前先解码并 `verify`；无变化不写、不创建文件或父目录。
+- **失败不破坏数据**：文件写入使用同目录临时文件 + `rename`；追加前先解码并 `verify`；无变化不写、不创建文件或父目录。该原子替换仅为模型/进程级旧文件保护，不做 fsync/断电持久性承诺。
+- **checked 写入入口**：`try_append`/`try_append_to_file` 用 `AppendError` 区分非法 action 负载与真正 NoChange；旧 `append`/`append_to_file` 为兼容保留。
 - **检查点显式锚定**：检查点只保存元数据；截断/回滚与分叉检测必须依赖独立保存的检查点。
 - **路径安全**：检查点保存前解析真实路径，拒绝任何指向账本的别名和已有非检查点文件。
 - **确定性与无计时断言**：测试和报告不依赖当前时间、随机数、Map 遍历顺序或真实耗时阈值。
@@ -61,20 +65,26 @@
 
 复核过程中重点检查并修复了以下反例：
 
-1. **检查点路径别名覆盖账本**：原实现仅检查 `ledger_path == checkpoint_path`，`dir/./ledger.jsonl`、`dir/sub/../ledger.jsonl`、相对/绝对路径、空格、大小写别名可能绕过检查。修复使用真实路径解析，并对已有目标校验其是否为合法检查点文件，失败返回 `UNSAFE_TARGET`，不写字节、不留下 `.tmp`。
-2. **Replay 标量祖先冲突**：向已知原子值的子路径写入会形成父子矛盾，修复为拒绝该子路径写入并记录 `ADD_CONFLICT`/`CONFLICT`，保留原值。
-3. **Replay 空对象状态丢失**：空对象通过 `known_object_paths` 独立表示，删除最后一个子字段后父对象仍保留为已知空对象。
-4. **公开边界共享可变值**：补充深拷贝，避免查询/重放/解码结果修改污染账本或输入事件。
-5. **JSONL 裸 CR**：解码严格拒绝裸 CR，只接受 LF 和 CRLF。
+1. **对象整体变化绕过子字段策略（P0）**：Update 在 null→对象、新增/删除整对象、对象↔标量/数组时，`diff_values` 可能在父路径产生携带完整对象的 `FieldChange`；原 `apply_policy` 只判断父路径，`--allow ** --redact profile.note` 会把包含 `profile.note` 的整个对象写入事件。修复在 `apply_policy`/`diff` 路径上递归展开对象为叶路径并按完整路径匹配策略，混合转换拆为叶变化 + 父路径占位变化；`append_redacted` 对非空对象 fail-closed；新增 12 个安全回归测试，覆盖 null→对象、整增/整删、对象↔标量/数组、嵌套/转义键、规则顺序、Omit、空对象/数组原子性，以及编码/校验/report/replay 联测。
+2. **检查点路径别名覆盖账本**：原实现仅检查 `ledger_path == checkpoint_path`，`dir/./ledger.jsonl`、`dir/sub/../ledger.jsonl`、相对/绝对路径、空格、大小写别名可能绕过检查。修复使用真实路径解析，并对已有目标校验其是否为合法检查点文件，失败返回 `UNSAFE_TARGET`，不写字节、不留下 `.tmp`。
+3. **Replay 标量祖先冲突**：向已知原子值的子路径写入会形成父子矛盾，修复为拒绝该子路径写入并记录 `ADD_CONFLICT`/`CONFLICT`，保留原值。
+4. **Replay 空对象状态丢失**：空对象通过 `known_object_paths` 独立表示，删除最后一个子字段后父对象仍保留为已知空对象。
+5. **公开边界共享可变值**：补充深拷贝，避免查询/重放/解码结果修改污染账本或输入事件。
+6. **低层非法 action 负载静默返回无变化**：新增 `try_append`/`try_append_to_file` 与共享 `validate_action_payload`，用 `AppendError::InvalidActionPayload` 明确区分非法输入与合法 NoChange。
+7. **CLI/库错误码不一致**：CLI 统一复用库 `code()`（`FILE_IO`/`FILE_MISSING`/`VALUE_FILE_MISSING`/`VALUE_FILE_JSON` 等），文档给出统一对照。
+8. **文档事实修正**：明确元数据不脱敏、Redacted 泄露字段路径存在性、数组原子边界、单写者 O(n) 追加、固定 `.tmp` 与无 fsync 持久性边界；修正 `read_checkpoint_file` 不返回 `TargetUnsafe`。
+9. **JSONL 裸 CR**：解码严格拒绝裸 CR，只接受 LF 和 CRLF。
 
 ## 测试体系
 
-当前 192 个测试：
+当前 206 个测试：
 
 - W1–W6 基线：180 个
 - 检查点路径别名保护回归：3 个
 - W7 record/value-file 测试：5 个
 - W7 确定性集成属性测试：4 个
+- 安全复核 P0 回归测试（redaction_security_test）：12 个
+- 安全复核 P1 checked append 测试（checked_append_test）：2 个
 
 测试类型与覆盖重点：
 
@@ -141,10 +151,10 @@ git diff --check
 - `non_empty`：排除仅含空白字符的行。
 - `non_empty_non_comment`：在 `non_empty` 基础上再排除 trim 后以 `//` 开头的纯注释行（包括 `///` 文档注释和 `///|` 分块标记）。
 
-W7 收口基线（`d465939`）实测：
+当前基线（含 P0/P1 安全修复与 checked API）实测：
 
 ```text
-raw=5219, non_empty=4982, non_empty_non_comment=4501
+raw=5480, non_empty=5228, non_empty_non_comment=4695
 ```
 
 统计只用于说明有效代码规模；项目未通过灌水注释、空壳、重复代码或复制第三方代码凑数。
