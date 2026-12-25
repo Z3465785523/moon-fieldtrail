@@ -228,22 +228,25 @@ fn require_nonempty(value : String?, flag : String) -> String {
 async fn load_ledger_or_exit(path : String) -> @fieldtrail.LoadedLedger {
   match @fieldtrail.read_ledger_file(path) {
     Ok(loaded) => loaded
-    Err(@fieldtrail.Format(error)) => {
-      println(
-        "ERROR code=FORMAT line=\{error.line} offset=\{error.offset} message=\{error.message}",
-      )
-      @env.exit(1)
-    }
-    Err(@fieldtrail.Chain(error)) => {
-      println(
-        "ERROR code=\{error.code} seq=\{error.seq} message=\{error.message}",
-      )
-      @env.exit(1)
-    }
-    Err(@fieldtrail.FileIo(message)) => {
-      println("ERROR code=IO message=\{message}")
-      @env.exit(2)
-    }
+    Err(file_error) =>
+      match file_error {
+        @fieldtrail.Format(error) => {
+          println(
+            "ERROR code=\{file_error.code()} line=\{error.line} offset=\{error.offset} message=\{error.message}",
+          )
+          @env.exit(1)
+        }
+        @fieldtrail.Chain(error) => {
+          println(
+            "ERROR code=\{file_error.code()} seq=\{error.seq} message=\{error.message}",
+          )
+          @env.exit(1)
+        }
+        @fieldtrail.FileIo(message) => {
+          println("ERROR code=\{file_error.code()} message=\{message}")
+          @env.exit(2)
+        }
+      }
   }
 }
 
@@ -275,25 +278,14 @@ async fn cmd_verify(args : ArrayView[String]) -> Unit {
     Some(cp_path) => {
       let checkpoint = match @fieldtrail.read_checkpoint_file(cp_path) {
         Ok(checkpoint) => checkpoint
-        Err(@fieldtrail.CheckpointFileMissing(path)) => {
+        Err(checkpoint_error) => {
           println(
-            "ERROR code=CHECKPOINT_FILE_MISSING message=checkpoint file not found: \{path}",
+            "ERROR code=\{checkpoint_error.code()} message=\{checkpoint_error.message()}",
           )
-          @env.exit(2)
-        }
-        Err(@fieldtrail.CheckpointFileIo(message)) => {
-          println("ERROR code=IO message=\{message}")
-          @env.exit(2)
-        }
-        Err(@fieldtrail.CheckpointFormat(error)) => {
-          println(
-            "ERROR code=INVALID_CHECKPOINT message=\{error.code}: \{error.message}",
-          )
-          @env.exit(1)
-        }
-        Err(@fieldtrail.CheckpointTargetUnsafe(message)) => {
-          println("ERROR code=UNSAFE_TARGET message=\{message}")
-          @env.exit(2)
+          match checkpoint_error {
+            @fieldtrail.CheckpointFormat(_) => @env.exit(1)
+            _ => @env.exit(2)
+          }
         }
       }
       match
@@ -546,19 +538,14 @@ async fn cmd_checkpoint(args : ArrayView[String]) -> Unit {
       println(
         "OK records=\{checkpoint.records} seq=\{checkpoint.seq} head=\{checkpoint.head_hash} written=\{checkpoint_path}",
       )
-    Err(@fieldtrail.CheckpointFormat(error)) => {
+    Err(checkpoint_error) => {
       println(
-        "ERROR code=INVALID_CHECKPOINT message=\{error.code}: \{error.message}",
+        "ERROR code=\{checkpoint_error.code()} message=\{checkpoint_error.message()}",
       )
-      @env.exit(1)
-    }
-    Err(@fieldtrail.CheckpointTargetUnsafe(message)) => {
-      println("ERROR code=UNSAFE_TARGET message=\{message}")
-      @env.exit(2)
-    }
-    Err(error) => {
-      println("ERROR code=\{error.code()} message=\{error.message()}")
-      @env.exit(2)
+      match checkpoint_error {
+        @fieldtrail.CheckpointFormat(_) => @env.exit(1)
+        _ => @env.exit(2)
+      }
     }
   }
 }
@@ -594,19 +581,9 @@ async fn load_record_value_or_exit(
 ) -> @fieldtrail.Value {
   match @fieldtrail.read_value_file(path) {
     Ok(value) => value
-    Err(@fieldtrail.ValueFileMissing(missing)) => {
+    Err(value_error) => {
       println(
-        "ERROR code=INPUT_MISSING flag=\{flag} message=value file not found: \{missing}",
-      )
-      @env.exit(2)
-    }
-    Err(@fieldtrail.ValueFileIo(message)) => {
-      println("ERROR code=INPUT_IO flag=\{flag} message=\{message}")
-      @env.exit(2)
-    }
-    Err(@fieldtrail.ValueFileJson(file_path, error)) => {
-      println(
-        "ERROR code=INPUT_JSON flag=\{flag} path=\{file_path} offset=\{error.offset} message=\{error.message}",
+        "ERROR code=\{value_error.code()} flag=\{flag} message=\{value_error.message()}",
       )
       @env.exit(2)
     }
@@ -801,18 +778,18 @@ async fn cmd_record(args : ArrayView[String]) -> Unit {
     Err(@fieldtrail.RecordFile(store_error)) =>
       match store_error {
         @fieldtrail.FileIo(message) => {
-          println("ERROR code=IO message=\{message}")
+          println("ERROR code=\{store_error.code()} message=\{message}")
           @env.exit(2)
         }
         @fieldtrail.Format(error) => {
           println(
-            "ERROR code=FORMAT line=\{error.line} offset=\{error.offset} message=\{error.message}",
+            "ERROR code=\{store_error.code()} line=\{error.line} offset=\{error.offset} message=\{error.message}",
           )
           @env.exit(1)
         }
         @fieldtrail.Chain(error) => {
           println(
-            "ERROR code=\{error.code} seq=\{error.seq} message=\{error.message}",
+            "ERROR code=\{store_error.code()} seq=\{error.seq} message=\{error.message}",
           )
           @env.exit(1)
         }

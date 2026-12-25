@@ -9,6 +9,16 @@ pub(all) enum FileStoreError {
 }
 
 ///|
+/// Stable machine-readable error code used by CLI output and checked APIs.
+pub fn FileStoreError::code(self : FileStoreError) -> String {
+  match self {
+    FileIo(_) => "FILE_IO"
+    Format(_) => "FORMAT"
+    Chain(error) => error.code
+  }
+}
+
+///|
 /// Readable description of a file-store error, including line/offset or
 /// verification code/sequence when available.
 pub fn FileStoreError::message(self : FileStoreError) -> String {
@@ -162,6 +172,10 @@ pub async fn save_ledger_file(
 /// without changing it. No-op changes leave the file untouched. On success the
 /// complete canonical JSONL is written via a temporary file and rename.
 ///
+/// This compatibility API requires a valid action/before/after shape; invalid
+/// combinations behave as a no-op. New callers should use
+/// `try_append_to_file` to get an explicit error for invalid payloads.
+///
 /// This store is single-writer: concurrent writers are not coordinated and
 /// can overwrite each other's updates.
 pub async fn append_to_file(
@@ -197,5 +211,27 @@ pub async fn append_to_file(
         Err(error) => Err(error)
       }
     }
+  }
+}
+
+///|
+/// Checked file append: validate the action payload shape before reading or
+/// touching the ledger file. Invalid input returns `InvalidActionPayload` and
+/// leaves the file unchanged; a valid no-op returns `Ok(None)` with unchanged
+/// bytes; valid writes reuse the same atomic append path as append_to_file.
+pub async fn try_append_to_file(
+  path : String,
+  meta : AuditMeta,
+  before : Value?,
+  after : Value?,
+  policy : Policy,
+) -> Result[AuditEvent?, AppendError] {
+  match validate_action_payload(meta.action, before, after) {
+    Err(message) => return Err(InvalidActionPayload(message))
+    Ok(_) => ()
+  }
+  match append_to_file(path, meta, before, after, policy) {
+    Ok(event) => Ok(event)
+    Err(error) => Err(AppendFile(error))
   }
 }

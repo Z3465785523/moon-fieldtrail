@@ -76,6 +76,10 @@ pub fn sha256_hex(String) -> String
 
 pub fn split_path(String) -> Array[String]?
 
+pub async fn try_append_to_file(String, AuditMeta, Value?, Value?, Policy) -> Result[AuditEvent?, AppendError]
+
+pub fn validate_action_payload(Action, Value?, Value?) -> Result[Unit, String]
+
 pub fn verify(Array[AuditEvent]) -> Result[VerifySummary, VerifyError]
 
 pub fn verify_with_checkpoint(Array[AuditEvent], Checkpoint) -> Result[AnchoredSummary, AnchorError]
@@ -114,6 +118,15 @@ pub(all) struct AnchoredSummary {
   unanchored_records : Int32
   has_unanchored_records : Bool
 }
+
+#derive(Eq, @debug.Debug)
+pub(all) enum AppendError {
+  InvalidActionPayload(String)
+  AppendFile(FileStoreError)
+}
+pub fn AppendError::code(Self) -> String
+pub fn AppendError::message(Self) -> String
+pub fn AppendError::store_error(Self) -> FileStoreError?
 
 #derive(Eq, @debug.Debug)
 pub(all) struct AuditEvent {
@@ -207,6 +220,7 @@ pub(all) enum FileStoreError {
   Format(JsonlDecodeError)
   Chain(VerifyError)
 }
+pub fn FileStoreError::code(Self) -> String
 pub fn FileStoreError::message(Self) -> String
 
 #derive(Eq, @debug.Debug)
@@ -239,6 +253,7 @@ pub fn Ledger::query(Self, AuditQuery) -> Result[QueryPage, QueryError]
 pub fn Ledger::record_count(Self) -> Int32
 pub fn Ledger::replay(Self, String, String) -> ReplayResult
 pub fn Ledger::to_jsonl(Self) -> String
+pub fn Ledger::try_append(Self, AuditMeta, Value?, Value?, Policy) -> Result[AuditEvent?, AppendError]
 pub fn Ledger::verify(Self) -> Result[VerifySummary, VerifyError]
 
 pub(all) struct LoadedLedger {

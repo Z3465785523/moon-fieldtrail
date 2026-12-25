@@ -98,6 +98,72 @@ pub fn raw_changes_for(
 }
 
 ///|
+/// Failure categories for checked append operations. Invalid action payload
+/// shapes are reported separately from file-store failures.
+#derive(Eq, Debug)
+pub(all) enum AppendError {
+  InvalidActionPayload(String)
+  AppendFile(FileStoreError)
+}
+
+///|
+pub fn AppendError::code(self : AppendError) -> String {
+  match self {
+    InvalidActionPayload(_) => "INVALID_ACTION_PAYLOAD"
+    AppendFile(error) => error.code()
+  }
+}
+
+///|
+pub fn AppendError::message(self : AppendError) -> String {
+  match self {
+    InvalidActionPayload(message) => "invalid action payload: " + message
+    AppendFile(error) => error.message()
+  }
+}
+
+///|
+pub fn AppendError::store_error(self : AppendError) -> FileStoreError? {
+  match self {
+    InvalidActionPayload(_) => None
+    AppendFile(error) => Some(error)
+  }
+}
+
+///|
+/// Validate the action/before/after payload shape shared by record and
+/// checked append APIs. Create accepts only after, update requires both, and
+/// delete accepts only before.
+pub fn validate_action_payload(
+  action : Action,
+  before : Value?,
+  after : Value?,
+) -> Result[Unit, String] {
+  match action {
+    Create =>
+      match (before, after) {
+        (None, Some(_)) => ()
+        (Some(_), _) =>
+          return Err("create accepts after only; before is not allowed")
+        (None, None) => return Err("create requires after")
+      }
+    Update =>
+      match (before, after) {
+        (Some(_), Some(_)) => ()
+        _ => return Err("update requires both before and after")
+      }
+    Delete =>
+      match (before, after) {
+        (Some(_), None) => ()
+        (_, Some(_)) =>
+          return Err("delete accepts before only; after is not allowed")
+        (None, None) => return Err("delete requires before")
+      }
+  }
+  Ok(())
+}
+
+///|
 fn append_redacted_changes(
   self : Ledger,
   meta : AuditMeta,
@@ -116,7 +182,10 @@ fn append_redacted_changes(
 
 ///|
 /// Compute changes, apply policy before hashing/storage, and append one event.
-/// Returns None when no change survives the policy.
+/// Returns None when no change survives the policy. This compatibility API
+/// requires a valid action/before/after shape; invalid combinations also
+/// return None. New callers should use `Ledger::try_append` to distinguish
+/// invalid input from a genuine no-op.
 pub fn Ledger::append(
   self : Ledger,
   meta : AuditMeta,
@@ -129,6 +198,23 @@ pub fn Ledger::append(
     policy,
   )
   append_redacted_changes(self, meta, redacted)
+}
+
+///|
+/// Checked append: validate the action payload shape before computing or
+/// storing changes. Invalid combinations return `InvalidActionPayload`;
+/// valid operations with no surviving change return `Ok(None)`.
+pub fn Ledger::try_append(
+  self : Ledger,
+  meta : AuditMeta,
+  before : Value?,
+  after : Value?,
+  policy : Policy,
+) -> Result[AuditEvent?, AppendError] {
+  match validate_action_payload(meta.action, before, after) {
+    Err(message) => Err(InvalidActionPayload(message))
+    Ok(_) => Ok(self.append(meta, before, after, policy))
+  }
 }
 
 ///|

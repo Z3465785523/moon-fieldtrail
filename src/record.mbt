@@ -11,9 +11,7 @@ pub(all) enum RecordError {
 pub fn RecordError::code(self : RecordError) -> String {
   match self {
     InvalidRecordInput(_) => "INVALID_RECORD_INPUT"
-    RecordFile(FileIo(_)) => "FILE_IO"
-    RecordFile(Format(_)) => "FORMAT"
-    RecordFile(Chain(_)) => "CHAIN_INVALID"
+    RecordFile(error) => error.code()
   }
 }
 
@@ -68,39 +66,10 @@ fn record_validate_payload(
   before : Value?,
   after : Value?,
 ) -> Result[Unit, RecordError] {
-  match action {
-    Create =>
-      match (before, after) {
-        (None, Some(_)) => ()
-        (Some(_), _) =>
-          return Err(
-            InvalidRecordInput(
-              "create accepts after only; before is not allowed",
-            ),
-          )
-        (None, None) => return Err(InvalidRecordInput("create requires after"))
-      }
-    Update =>
-      match (before, after) {
-        (Some(_), Some(_)) => ()
-        _ =>
-          return Err(
-            InvalidRecordInput("update requires both before and after"),
-          )
-      }
-    Delete =>
-      match (before, after) {
-        (Some(_), None) => ()
-        (_, Some(_)) =>
-          return Err(
-            InvalidRecordInput(
-              "delete accepts before only; after is not allowed",
-            ),
-          )
-        (None, None) => return Err(InvalidRecordInput("delete requires before"))
-      }
+  match validate_action_payload(action, before, after) {
+    Err(message) => Err(InvalidRecordInput(message))
+    Ok(_) => Ok(())
   }
-  Ok(())
 }
 
 ///|
