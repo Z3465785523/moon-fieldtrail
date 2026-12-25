@@ -32,7 +32,11 @@ pub fn FieldChange::kind(self : FieldChange) -> String {
 
 ///|
 /// Escape one path segment: `a.b` becomes `a\.b`, `a\b` becomes `a\\b`.
+/// The empty field name is encoded as `\0` so paths stay injective.
 pub fn escape_path_segment(segment : String) -> String {
+  if segment.is_empty() {
+    return "\\0"
+  }
   let buf = Buffer::Buffer()
   for c in segment {
     if c == '.' || c == '\\' {
@@ -56,8 +60,9 @@ pub fn append_path(prefix : String, field : String) -> String {
 
 ///|
 /// Split a FieldTrail dot path into raw field names. Returns None for an
-/// empty path, an empty segment (`a..b`), a dangling backslash, or an
-/// unsupported escape.
+/// empty path, an empty unescaped segment (`a..b`), a dangling backslash, or
+/// an unsupported escape. The empty field name is encoded as `\0` so the
+/// path encoding stays injective.
 pub fn split_path(path : String) -> Array[String]? {
   if path.is_empty() {
     return None
@@ -65,6 +70,7 @@ pub fn split_path(path : String) -> Array[String]? {
   let chars : Array[Char] = path.iter().collect()
   let segments : Array[String] = []
   let buf = Buffer::Buffer()
+  let mut started = false
   let mut i = 0
   while i < chars.length() {
     let c = chars[i]
@@ -73,24 +79,37 @@ pub fn split_path(path : String) -> Array[String]? {
         return None
       }
       let next = chars[i + 1]
-      if next != '.' && next != '\\' {
+      if next == '.' || next == '\\' {
+        buf.write_char_utf8(next)
+        started = true
+        i += 2
+      } else if next == '0' {
+        if started {
+          return None
+        }
+        if i + 2 < chars.length() && chars[i + 2] != '.' {
+          return None
+        }
+        started = true
+        i += 2
+      } else {
         return None
       }
-      buf.write_char_utf8(next)
-      i += 2
     } else if c == '.' {
-      if buf.length() == 0 {
+      if !started {
         return None
       }
       segments.push(@utf8.decode_lossy(buf.to_bytes()))
       buf.reset()
+      started = false
       i += 1
     } else {
       buf.write_char_utf8(c)
+      started = true
       i += 1
     }
   }
-  if buf.length() == 0 {
+  if !started {
     return None
   }
   segments.push(@utf8.decode_lossy(buf.to_bytes()))
