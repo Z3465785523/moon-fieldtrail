@@ -11,12 +11,18 @@ pub(all) struct JsonError {
 priv struct JsonParser {
   chars : Array[Char]
   mut pos : Int32
+  mut depth : Int32
+}
+
+///|
+fn json_max_nesting_depth() -> Int32 {
+  512
 }
 
 ///|
 fn JsonParser::new(text : String) -> JsonParser {
   let chars : Array[Char] = text.iter().collect()
-  { chars, pos: 0, }
+  { chars, pos: 0, depth: 0, }
 }
 
 ///|
@@ -375,8 +381,24 @@ fn parse_json_value(parser : JsonParser) -> Result[Value, JsonError] {
         Ok(text) => Ok(StrVal(text))
         Err(error) => Err(error)
       }
-    Some('[') => parse_json_array(parser)
-    Some('{') => parse_json_object(parser)
+    Some('[') =>
+      if parser.depth >= json_max_nesting_depth() {
+        Err(json_error(parser, "JSON nesting depth exceeds maximum of 512"))
+      } else {
+        parser.depth += 1
+        let result = parse_json_array(parser)
+        parser.depth -= 1
+        result
+      }
+    Some('{') =>
+      if parser.depth >= json_max_nesting_depth() {
+        Err(json_error(parser, "JSON nesting depth exceeds maximum of 512"))
+      } else {
+        parser.depth += 1
+        let result = parse_json_object(parser)
+        parser.depth -= 1
+        result
+      }
     Some(c) if c == '-' || is_json_digit(c) => parse_json_number(parser)
     Some(c) =>
       Err(json_error(parser, "unexpected character '" + c.to_string() + "'"))
