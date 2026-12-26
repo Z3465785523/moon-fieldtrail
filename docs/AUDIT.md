@@ -12,7 +12,7 @@
   4. **High — 父路径 `Omit`/`Redact` 不再限制后代（AUD-04）**：`--omit profile` 仍写出 `profile.level`/`profile.note`；`--allow ** --redact profile` 反而把 `PARENT-SECRET-NOTE` 明文写入账本。修复提交 `5c8fe72`，实现 `Redact`/`Omit` 向下继承、`Allow` 不继承、规则顺序覆盖。
   5. **Medium — `Omit` 策略切换误报 `REMOVE_CONFLICT`（AUD-05）**：Allow→Omit 后整对象删除的容器 marker 与旧重放状态比较失败，实际应清理子树。修复提交 `ba961fe`。
 - 既有安全承诺复核未发现回归：默认 `Redact`、父 `Redact`/`Omit` 继承限制后代、父 `Allow` 不越过子 `Redact`/`Omit`（且 Allow 不自动继承）、`append_redacted` 非空对象 fail-closed、规范事件 SHA-256 链、严格 JSONL/事件解码、重放未知路径与容器删除语义、检查点路径别名保护、公开边界深拷贝、CLI 错误码与失败不破坏账本。
-- 最终 `moon test` 为 **238 / 238 通过**；生产代码保守口径规模为 **raw 5632 / non-empty 5373 / non-empty-non-comment 4819**。真实 CLI 黑盒脚本（`scripts/cli_blackbox.mbtx`）全部检查通过，并已通过 `moon run scripts/cli_blackbox.mbtx` 加入 Linux CI job。
+- 最终 `moon test` 为 **239 / 239 通过**；生产代码保守口径规模为 **raw 5632 / non-empty 5373 / non-empty-non-comment 4819**。真实 CLI 黑盒脚本（`scripts/cli_blackbox.mbtx`）全部检查通过，并已通过 `moon run scripts/cli_blackbox.mbtx` 加入 Linux CI job。属性测试 oracle 已独立实现父路径继承语义并加入自检。
 
 ## 已读文件与截断说明
 
@@ -105,7 +105,7 @@
 ## 新增测试与真实 CLI 黑盒
 
 - `src/audit_boundary_test.mbt`：8 个确定性边界测试（空键路径编码与策略隔离、JSON 深度 512/513、路径注入性、多个 `**`、空键 diff/update/delete、Value/JSON 边界、规范事件逐字节前缀截断、深度错误传播）。
-- `src/audit_properties_test.mbt`：4 个确定性属性测试：
+- `src/audit_properties_test.mbt`：5 个确定性属性测试（含 1 个 oracle 自检测试）：
   - 独立测试侧 oracle 重新实现路径编码、raw changes 与 `apply_policy`，对 140 个种子 × 3 种 action × 12 组策略逐项比较；
   - 100 个深度 4 随机 `Value` 的 `encode_json`/`parse_json` 往返与幂等；
   - 60 个种子 × 3 种 action 的随机脱敏哨兵检查（仅在策略明确允许的路径才允许出现哨兵值）；
@@ -113,15 +113,16 @@
 - `scripts/cli_blackbox.mbtx`：通过真实 `moon run cmd/main` 子进程在临时目录执行，覆盖 help/demo/record create/update/delete/NOOP、坏 JSON/坏 action/缺文件、坏账本/篡改链前后 SHA-256 一致、query/replay/report、checkpoint 写入/扩展/rollback/路径别名/非检查点覆盖保护、缺失/坏检查点、空键策略检查、父路径 Omit/Redact、策略切换 Allow→Omit marker、深度 512/513、无 `.tmp` 残留并清理临时目录。运行结果：`CLI black-box audit: ALL CHECKS PASSED`；CI 的 Linux job 已通过 `moon run scripts/cli_blackbox.mbtx` 执行（macOS/Windows job 继续运行标准 `moon` 检查）。
 - `src/parent_policy_semantics_test.mbt`：8 个父路径语义测试（`decision_for` 继承、Omit/Redact 各 action/形状、顺序覆盖、Allow 不继承、深层嵌套、子叶 Allow）。
 - `src/replay_policy_switch_test.mbt`：5 个策略切换 marker 测试（Allow→Omit 顶层/嵌套、Redacted→Omit、默认 Redact、普通 empty-object 对标量仍报冲突）。
+- 属性测试 oracle 更新：`ap_decision` 独立计算路径前缀集合与继承规则（不调用生产 `decision_for`），`ap_policies` 增加父路径限制 + 子路径 Allow、父 Omit、父 Allow、`profile.*`、`profile.**` 顺序覆盖样本，随机 Value 固定包含嵌套 profile 字段；新增自检断言并验证故意退回旧直接匹配 oracle 时 3 个属性测试失败（自检 + 两个随机属性测试）。
 
 ## 本地验证与规模
 
 - `moon info`：exit 0（未产生公共接口变化）。
 - `moon fmt`：exit 0；`git diff --check`：exit 0。
 - `moon check --deny-warn`：exit 0。
-- `moon test`：`Total tests: 238, passed: 238, failed: 0.`
-- `moon test --target all`：wasm 238/238、native 238/238，wasm-gc/js 0 tests（无测试入口），exit 0。
-- `moon test --target all --release`：wasm 238/238、native 238/238，wasm-gc/js 0 tests，exit 0。
+- `moon test`：`Total tests: 239, passed: 239, failed: 0.`
+- `moon test --target all`：wasm 239/239、native 239/239，wasm-gc/js 0 tests（无测试入口），exit 0。
+- `moon test --target all --release`：wasm 239/239、native 239/239，wasm-gc/js 0 tests，exit 0。
 - `moon run cmd/main`（demo）、`moon run cmd/main -- help`、`moon run cmd/main -- record --help`：退出码 0，输出与文档一致（由 CLI 黑盒脚本逐项断言）。
 - 真实 CLI 黑盒：`moon run scripts/cli_blackbox.mbtx` 输出 `CLI black-box audit: ALL CHECKS PASSED`（含父 Omit/Redact、策略切换 marker、父级 SHA-256 不变与无 `.tmp` 检查）。
 - 生产代码规模（与 `docs/DEVELOPMENT.md` 同口径）：`raw=5632`、`non_empty=5373`、`non_empty_non_comment=4819`。
@@ -134,7 +135,7 @@
 4. **隐私与元数据**：`actor`/`occurred_at`/`entity_type`/`entity_id`/`reason` 不受 Policy 脱敏；`reason` 是自由文本，绝不能写入秘密；`Redacted(path)` 保留字段路径，暴露字段存在性；数组是原子值，数组内对象的字段不会按子路径规则处理。
 5. **锚定与信任**：哈希链不能单独证明尾部未截断或整链未重写；本地检查点可被同时替换，必须放到外部可信位置；没有数字签名、身份认证、登录、数据库或分布式共识。
 6. **校验/兼容细节**：低层 `Ledger::append`/`append_redacted`/`append_to_file` 不校验元数据非空和 action 形状（兼容行为）；事件解码器接受非空但语法上不规范的路径字符串，策略匹配按 fail-closed 不匹配；`parse_json` 对非法 UTF-8 文件内容未单独做专门模糊测试（按文档要求 UTF-8 输入）；第三方依赖源码未审计。
-7. **验证范围**：本地固定工具链下 wasm/native 通过；`llvm` 为固定工具链不构建的实验后端，`js`/`wasm-gc` 不在 `supported_targets`；macOS/Windows CI 结果以推送后的 GitHub Actions 实际运行状态为准；CLI 黑盒脚本已通过 `moon run scripts/cli_blackbox.mbtx` 纳入 Linux CI job，但 macOS/Windows job 仍只运行标准 `moon check/fmt/test` 步骤，且该脚本不计入 `moon test` 的 238 个测试；确定性属性测试是固定种子与有限生成器，不等同于穷尽式模糊/形式化验证。
+7. **验证范围**：本地固定工具链下 wasm/native 通过；`llvm` 为固定工具链不构建的实验后端，`js`/`wasm-gc` 不在 `supported_targets`；macOS/Windows CI 结果以推送后的 GitHub Actions 实际运行状态为准；CLI 黑盒脚本已通过 `moon run scripts/cli_blackbox.mbtx` 纳入 Linux CI job，但 macOS/Windows job 仍只运行标准 `moon check/fmt/test` 步骤，且该脚本不计入 `moon test` 的 239 个测试；确定性属性测试是固定种子与有限生成器，不等同于穷尽式模糊/形式化验证。
 8. **策略语义边界**：`Omit` 不保留路径/值，策略中途改为 `Omit` 时 replay 以容器移除 marker 清理子树，不保留被省略子路径旧已知值；父 `Redact`/`Omit` 继承、`Allow` 精确匹配和声明顺序覆盖是当前公开契约，`path_matches` 纯 glob 语义保持不变。
 
 ## 结论

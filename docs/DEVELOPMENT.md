@@ -17,7 +17,7 @@
 
 - 版本：`0.1.0`（v0.1 可运行实现）
 - 分支：`main`
-- 当前测试数：`Total tests: 238, passed: 238, failed: 0.`
+- 当前测试数：`Total tests: 239, passed: 239, failed: 0.`
 - 支持目标：`wasm`、`native`、`llvm`（模块声明 `supported_targets = "+wasm+native+llvm"`）
 - 生产代码规模（保守口径）：raw 5632 行，非空 5373 行，非空非注释 4819 行
 - 许可证：Apache-2.0
@@ -43,7 +43,7 @@
 | 安全复核 P1 | 新增 checked append API（`try_append`/`try_append_to_file`/`validate_action_payload`/`AppendError`）；统一 CLI 与库错误码；明确元数据不脱敏、Redacted 路径存在性、O(n) 单写者/无 fsync 等边界；更新文档与回归测试 | `ff3fbe2`、`c995489` |
 | 重放语义修复 | 为整对象删除追加无秘密父容器标记；replay 清理容器子树与 Delete 当前状态；区分真实空对象与已删除父对象；新增 7 个容器删除/空对象对照回归测试 | `331073d` `fix(policy): preserve container removal semantics during replay` |
 | 独立审计（本轮） | 修复空字段名路径碰撞、JSON 嵌套深度上限 512（拒绝病态输入）、多个 `**` 通配符指数级回溯；新增 12 个确定性边界/属性测试、200 条链测试和真实 CLI 黑盒脚本；补充审计报告与残余风险文档 | `4400eae`、`12a8e95`、`0aecd93`、`f98ae54`（审计报告见 [AUDIT.md](AUDIT.md)） |
-| 外部评审 P0/P1 | 修复父路径 `Redact`/`Omit` 继承语义（`Allow` 不继承、声明顺序覆盖、`decision_for` 生效）；修复策略切换为 `Omit` 时容器移除 marker 的虚假 `REMOVE_CONFLICT`；新增 13 个回归测试与 CLI 黑盒父策略/切换场景；CLI 黑盒纳入 Linux CI；githook 使用 `--deny-warn`；replay 清空逻辑去重 | `5c8fe72`、`ba961fe`（`fix(policy): inherit Redact/Omit...`、`fix(replay): treat container removal...`） |
+| 外部评审 P0/P1 | 修复父路径 `Redact`/`Omit` 继承语义（`Allow` 不继承、声明顺序覆盖、`decision_for` 生效）；修复策略切换为 `Omit` 时容器移除 marker 的虚假 `REMOVE_CONFLICT`；新增 14 个回归测试（含属性 oracle 自检）与 CLI 黑盒父策略/切换场景；CLI 黑盒纳入 Linux CI；githook 使用 `--deny-warn`；replay 清空逻辑去重 | `5c8fe72`、`ba961fe`（`fix(policy): inherit Redact/Omit...`、`fix(replay): treat container removal...`） |
 
 关键决策：
 
@@ -82,7 +82,7 @@
 
 ## 测试体系
 
-当前 238 个测试：
+当前 239 个测试：
 
 - W1–W6 基线：180 个
 - 检查点路径别名保护回归：3 个
@@ -92,7 +92,7 @@
 - 安全复核 P1 checked append 测试（checked_append_test）：2 个
 - 容器删除/空对象对照回归测试（container_removal_test）：7 个
 - 审计边界回归（audit_boundary_test）：8 个
-- 审计确定性属性测试（audit_properties_test）：4 个
+- 审计确定性属性测试（audit_properties_test）：5 个
 - 父路径策略继承回归（parent_policy_semantics_test）：8 个
 - replay 策略切换 marker 回归（replay_policy_switch_test）：5 个
 
@@ -102,7 +102,7 @@
 - `src/fieldtrail_wbtest.mbt`：白盒测试。
 - `src/integration_properties_test.mbt`：确定性构造嵌套 `Value` 和 120 条长账本，覆盖 `parse_json(encode_json(value)) == Ok(value)`、diff→Policy→事件编解码→verify 一致性、Redacted 哨兵不泄漏、JSONL 往返、query 分页拼回、replay 一致性、报告确定性。
 - `src/audit_boundary_test.mbt`：空字段名路径编码与策略隔离、JSON 嵌套深度上限 512、Int64/Unicode/控制字符/空对象边界、多 `**` 路径匹配对抗、逐字节前缀截断、事件/检查点加载器的深度错误传播。
-- `src/audit_properties_test.mbt`：独立 oracle 对照 `raw_changes_for`/`apply_policy`、随机嵌套值 JSON 往返、随机脱敏哨兵泄漏检查、200 条确定性账本（verify/JSONL/分页/路径查询/replay/检查点/报告/深拷贝隔离）。
+- `src/audit_properties_test.mbt`：独立 oracle 对照 `raw_changes_for`/`apply_policy`、随机嵌套值 JSON 往返、随机脱敏哨兵泄漏检查、200 条确定性账本（verify/JSONL/分页/路径查询/replay/检查点/报告/深拷贝隔离）；oracle 独立实现父路径 `Redact`/`Omit` 继承与 `Allow` 不继承语义，并包含 oracle 自检回归测试及父限制/子 Allow/`profile.*`/`profile.**` 策略样本。
 - `src/parent_policy_semantics_test.mbt`：父路径 `Redact`/`Omit` 向后代继承、`Allow` 不继承、声明顺序覆盖、对象/空对象/数组/Null/标量各形状与 Create/Update/Delete 一致性、深层嵌套和子叶 Allow 组合。
 - `src/replay_policy_switch_test.mbt`：策略中途从 Allow/Redacted/default Redact 切到 Omit 时的容器移除 marker 清理与防虚假 `REMOVE_CONFLICT`；普通 empty-object 删除对已知标量仍报告冲突。
 - `scripts/cli_blackbox.mbtx`：真实 CLI 黑盒审计脚本（临时目录、退出码、stdout、失败前后 SHA-256 一致、坏账本/坏输入不改账本、父 Omit/Redact 与策略切换、无 `.tmp` 残留、临时目录清理），通过 `moon run scripts/cli_blackbox.mbtx` 执行，Linux CI job 已包含该步骤，不纳入 `moon test` 计数。

@@ -30,7 +30,7 @@ moon run cmd/main -- help
 当前实测测试结果：
 
 ```text
-Total tests: 238, passed: 238, failed: 0.
+Total tests: 239, passed: 239, failed: 0.
 ```
 
 演示会创建一条 `User` 更新事件：`email`、`profile.level`、`status` 保留新旧值，`phone`、`profile.note` 只留下 `redacted`；随后验证通过，并演示篡改 `actor` 后检出 `HASH_MISMATCH`。完整单行 JSONL 事件见 [docs/CLI.md](docs/CLI.md)，末尾关键输出如下：
@@ -46,7 +46,7 @@ DETECTED code=HASH_MISMATCH seq=1
 
 | 想验证什么 | 运行什么 | 看到什么 |
 | --- | --- | --- |
-| 测试基线 | `moon test` | `Total tests: 238, passed: 238, failed: 0.` |
+| 测试基线 | `moon test` | `Total tests: 239, passed: 239, failed: 0.` |
 | 默认脱敏与篡改检测 | `moon run cmd/main` | 敏感字段仅 `redacted`；校验输出 `OK`，篡改后 `HASH_MISMATCH` |
 | 命令与退出码全貌 | `moon run cmd/main -- help` | demo/verify/query/replay/report/checkpoint/record 用法 |
 | `record` 详细规则 | `moon run cmd/main -- record --help` | 动作形状、策略顺序与退出码 |
@@ -128,6 +128,7 @@ docs/      分层文档：CLI、API、设计、开发与维护
 | [docs/DESIGN.md](docs/DESIGN.md) | 分层架构、数据流、规范事件/哈希格式、脱敏、原子写入与检查点威胁边界 |
 | [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) | 开发阶段与关键提交、AI 辅助与验收方式、复核修复、测试/CI、工具链与规模统计口径 |
 | [docs/AUDIT.md](docs/AUDIT.md) | 独立审计范围、已读文件、风险矩阵、问题复现与修复、回归测试、残余风险与结论 |
+| [CHANGELOG.md](CHANGELOG.md) | v0.1 开发期间 Policy 父路径继承语义变更、示例与调用方检查建议 |
 | [docs/README.md](docs/README.md) | 文档导航索引 |
 
 ## 许可证与依赖
