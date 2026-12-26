@@ -9,7 +9,7 @@
 
 ## 为什么是 FieldTrail
 
-- **默认拒绝脱敏**：字段未被规则明确允许时默认 `Redact`，敏感原值不进入事件、哈希输入、JSONL 或报告；包含对象的整体变化会递归按子字段路径应用策略，父路径 `Allow` 不能越过子路径的 `Redact`/`Omit`。
+- **默认拒绝脱敏**：字段未被规则明确允许时默认 `Redact`，敏感原值不进入事件、哈希输入、JSONL 或报告；`Redact`/`Omit` 会从匹配的父路径向下继承到所有后代，`Allow` 只作用于直接匹配路径（允许子树需显式 `profile.**` 或具体叶路径）；父路径 `Allow` 不能越过子路径的 `Redact`/`Omit`。
 - **安全差异**：嵌套对象递归比较为稳定字段路径，字段名中的 `.` 和 `\` 会转义、空字段名编码为 `\0`；数组按整体原子值处理，不能按数组元素单独套用路径规则。
 - **规范化事件与 SHA-256 链**：每条事件包含前序哈希和自身哈希，能发现改值、删记录、调序和断号。
 - **可验证的 JSONL 文件**：读取后严格解码并校验整条链；追加与保存使用同目录临时文件 + `rename` 替换，坏账本拒绝写入；每次追加会读取、校验并整体重写文件，成本随账本大小线性增长。
@@ -30,7 +30,7 @@ moon run cmd/main -- help
 当前实测测试结果：
 
 ```text
-Total tests: 225, passed: 225, failed: 0.
+Total tests: 238, passed: 238, failed: 0.
 ```
 
 演示会创建一条 `User` 更新事件：`email`、`profile.level`、`status` 保留新旧值，`phone`、`profile.note` 只留下 `redacted`；随后验证通过，并演示篡改 `actor` 后检出 `HASH_MISMATCH`。完整单行 JSONL 事件见 [docs/CLI.md](docs/CLI.md)，末尾关键输出如下：
@@ -46,7 +46,7 @@ DETECTED code=HASH_MISMATCH seq=1
 
 | 想验证什么 | 运行什么 | 看到什么 |
 | --- | --- | --- |
-| 测试基线 | `moon test` | `Total tests: 225, passed: 225, failed: 0.` |
+| 测试基线 | `moon test` | `Total tests: 238, passed: 238, failed: 0.` |
 | 默认脱敏与篡改检测 | `moon run cmd/main` | 敏感字段仅 `redacted`；校验输出 `OK`，篡改后 `HASH_MISMATCH` |
 | 命令与退出码全貌 | `moon run cmd/main -- help` | demo/verify/query/replay/report/checkpoint/record 用法 |
 | `record` 详细规则 | `moon run cmd/main -- record --help` | 动作形状、策略顺序与退出码 |
@@ -59,7 +59,7 @@ DETECTED code=HASH_MISMATCH seq=1
 | --- | --- | --- |
 | Value / 严格 JSON | 统一 Null/Bool/Int64/String/Array/Object；严格解析带偏移诊断与嵌套深度上限 512；确定性编码；不支持浮点 | [API](docs/API.md) |
 | 差异与路径 | `diff_values` / `raw_changes_for` 生成 `Added`/`Removed`/`Changed` 路径 | [API](docs/API.md) |
-| Policy 脱敏 | `Allow`/`Redact`/`Omit`，支持 `*`/`**`，后规则覆盖前规则，默认 `Redact`；对象变化按叶路径递归判断，数组按整体值 | [API](docs/API.md) / [DESIGN](docs/DESIGN.md) |
+| Policy 脱敏 | `Allow`/`Redact`/`Omit`，支持 `*`/`**`，后规则覆盖前规则，默认 `Redact`；父路径 `Redact`/`Omit` 向下继承、`Allow` 仅精确匹配；对象变化按叶路径展开判断，数组按整体值 | [API](docs/API.md) / [DESIGN](docs/DESIGN.md) |
 | 事件与哈希链 | 规范事件 JSON、SHA-256、`prev_hash`、`verify` 完整性校验 | [API](docs/API.md) / [DESIGN](docs/DESIGN.md) |
 | 编解码与 JSONL | `parse_event_json`、`decode_events_jsonl`、`events_to_jsonl` 严格往返 | [API](docs/API.md) |
 | 文件存储与续写 | 同目录临时文件 + `rename`；追加前校验链、No-op 不写文件、缺失父目录仅在写入时创建；单写者、O(n) 整文件重写 | [API](docs/API.md) / [DESIGN](docs/DESIGN.md) |
@@ -109,6 +109,7 @@ docs/      分层文档：CLI、API、设计、开发与维护
 - 默认脱敏字段无法从审计事件还原；`replay` 遇到未知路径只报告未知，不猜测原值，`Redacted` 不会被后续 `Allow` 恢复。
 - **元数据不受 Policy 脱敏**：`actor`、`occurred_at`、`entity_type`、`entity_id`、`reason` 始终进入事件与哈希；`reason` 是自由文本，不得放入密码、Token 或客户隐私。
 - **`Redacted(path)` 会保留字段路径**，会暴露字段存在性；如需连字段名也不记录，请在写入前使用 `Omit`（但元数据仍始终保存）。
+- **`Omit` 可见性与策略切换**：`Omit` 同时隐藏路径和值；策略中途改为 `Omit` 时，重放以容器移除标记清理子树，不保留被省略子路径的旧已知值，也不会因此报告虚假 `REMOVE_CONFLICT`。
 - 数组按整体值处理，数组内嵌对象的字段不会按路径规则拆分；含敏感内容的数组应对数组路径整体 `Redact`/`Omit`。
 - 哈希链能发现链内篡改，但不能单独证明尾部未被截断或整条链未被重写；需要外部可信锚点。
 - 本地检查点不可信，需要放到只读存储、CI artifact 或外部锚定位置；应先把账本可靠保存，再保存新检查点。

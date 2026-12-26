@@ -135,10 +135,12 @@ JSONL 文件
 - `Allow`：保留路径、旧值和新值；只应对确实可留存的字段使用。
 - `Redact`：事件里只留下路径与 `"kind":"redacted"`，旧值/新值不进入事件和哈希输入。
 - `Omit`：整条字段变化完全丢弃，连路径都不留。
-- 规则按声明顺序匹配，后面的规则覆盖前面的规则；`*` 匹配一个路径段，`**` 匹配零个或多个路径段。
+- 规则按声明顺序计算有效决定，后面的适用规则覆盖前面的规则；`*` 匹配一个路径段，`**` 匹配零个或多个路径段。
+- `Redact`/`Omit` 规则若匹配路径本身或其任一严格祖先，就对路径及全部后代生效（向下继承）；`Allow` 只作用于精确匹配的路径，不自动向下继承。需要允许子树时必须写 `profile.**` 或具体叶路径。`Policy::decision_for(path)` 返回含继承后的有效决定；`path_matches` 保持纯 glob 语义不变（query 的 `--path` 也继续使用纯 glob）。
+- 规则顺序仍决定覆盖：`** Allow` 后接 `profile Redact` 会限制 profile 后代；`profile Redact` 后接 `profile.level Allow` 只放开 level；`profile Omit` 后接 `profile.level Allow` 只保留 level，其余后代隐藏；`profile Redact` 后接 `** Allow` 是显式后规则覆盖，会重新允许后代。
 - 字段名中的字面点写成 `\.`，反斜杠写成 `\\`，空字段名编码为 `\0`；`diff` 生成转义路径。根标量使用 `$` 作为哨兵路径，顶层字面字段 `"$"` 与根路径共享同一路径字符串；字面 `*`/`**` 字段名不能与通配符模式区分。
 - 脱敏发生在事件构造、哈希和序列化之前；已经 `Redacted` 的变化不会被后面的 `Allow` 恢复明文。
-- 包含非空对象的 `Added`/`Removed`/`Changed` 会递归拆成子字段叶路径（对象键按字典序），每个叶路径独立匹配策略；父路径 `Allow` 不能越过子路径更具体的 `Redact`/`Omit`。例如 `** Allow` + `profile.note Redact` 会保留 `profile.level`、只把 `profile.note` 记为 `Redacted`。
+- 包含非空对象的 `Added`/`Removed`/`Changed` 会递归拆成子字段叶路径（对象键按字典序），每个叶路径调用 `decision_for`；父路径 `Allow` 不能越过子路径更具体的 `Redact`/`Omit`（Allow 不继承，且子级限制按规则顺序生效），父路径 `Redact`/`Omit` 通过继承限制所有后代。对象、空对象、数组、Null 和标量的新增/删除/类型转换遵循同一语义。例如 `** Allow` + `profile Redact` 会限制 profile 全部后代；`** Allow` + `profile.note Redact` 只把 `profile.note` 记为 `Redacted`。
 - 非空对象整体删除在子叶变化之后追加无值的父容器移除标记：父路径 `Allow` 用 `Removed(path, ObjVal({}))`，父路径 `Redact` 用 `Redacted(path)`，父路径 `Omit` 省略。标记不含任何旧值/秘密，用来区分“整个父字段被删除”和“父对象仍存在但子字段清空（合法空对象）”。Delete 动作中的嵌套对象也会生成对应容器标记。
 - 对象与标量/数组/Null 的 Update 转换被投影为旧对象叶变化、新对象叶变化和父路径的原子变化：旧对象侧 `Changed(path, {}, newScalar)` 的 before 是空对象占位，不携带被脱敏的旧值。
 - 空对象和数组是原子值；数组内部对象字段不是 FieldTrail 路径，不能按数组元素套用 `*`/`**` 子路径规则，含敏感数组应对数组路径整体 `Redact`/`Omit`。
@@ -152,6 +154,7 @@ JSONL 文件
 - 只处理实体类型与实体 ID 同时匹配的事件；其他实体忽略。
 - 已知字段使用稳定路径；非空对象递归展平为叶路径，空对象通过 `known_object_paths` 表示存在性；数组与标量按整体保留。
 - 仅删除最后一个子字段但对象字段仍存在（例如 after `{"profile":{}}`）时，父对象保留为已知空对象；若事件包含容器移除标记 `Removed(path, ObjVal({}))`，则清理该路径及子树的 known/known_objects/unknown，因此整对象字段删除不会留下幽灵 `known_object_paths`，被删除的 Redact 子路径也不会继续留在当前 `unknown_paths`。
+- 容器移除标记按“清理子树”处理而不是精确值比较：策略中途从 `Allow`/`Redact` 改为对部分子字段 `Omit` 时，旧重放状态仍可能记得已省略字段，整对象删除仍是正常的容器清理，不应报告虚假的 `REMOVE_CONFLICT`；事件中仍不会出现被 `Omit` 的路径/值，重放最终清理该子树（或按 `Redacted` 标记未知），不把 `Omit` 当作历史冲突。
 - Delete 动作应用变化后清空当前实体的 `known_fields`、`known_object_paths` 与 `unknown_paths`（保留历史 `issues`）；`deleted=true` 后不再应用后续事件。
 - `Redacted(path)` 立即清除该路径及子树的已知值并标记为未知；未知值不会被猜测。`unknown_paths` 按字典序排序去重。
 - 向子路径写入前检查严格祖先；若祖先是已知原子值，记录结构冲突并拒绝该子路径写入，保留原原子值，保证父子状态不矛盾。
@@ -223,7 +226,7 @@ v0.1 明确不实现：
 
 - `actor`、时间、原因由调用方传入，FieldTrail 只负责记录，不证明身份真实性。
 - **元数据不受 Policy 脱敏**：`actor`、`occurred_at`、`entity_type`、`entity_id`、`reason` 始终进入事件与哈希；`reason` 不得写入密码/Token/客户隐私。
-- 已脱敏字段无法从审计事件还原原值；`Redacted(path)` 保留字段路径并暴露字段存在性，隐藏字段名需用 `Omit`。
+- 已脱敏字段无法从审计事件还原原值；`Redacted(path)` 保留字段路径并暴露字段存在性，隐藏字段名需用 `Omit`。`Omit` 同时隐藏路径和值；策略中途改为 `Omit` 时，replay 以容器移除标记清理子树，不保留被省略子路径的旧已知值，也不因此产生虚假冲突。
 - 数组是原子值，数组内对象字段不能按 FieldTrail 路径单独配置策略；含敏感数组请整体 `Redact`/`Omit`。
 - JSON 嵌套容器深度上限为 512；更深的输入返回 `JsonError`（不会栈溢出），但单个超大字符串/数组仍受内存与时间资源限制。
 - 路径语法用 `$` 表示根标量，顶层字面字段 `"$"` 无法与根哨兵区分；字面 `*`/`**` 字段名无法被模式精确指定。配置策略时应避免对 `$` 或宽泛通配符配置 `Allow`，或先使用 `Omit`/`Redact` 的父路径规则。

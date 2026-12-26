@@ -184,7 +184,8 @@ moon run cmd/main -- record <ledger> --actor <actor> --action create|update|dele
 - `--allow`、`--omit`、`--redact` 可重复，按命令行出现顺序调用 `Policy::with_rule`；后面的规则覆盖前面的规则。
 - 没有任何规则时默认 `Redact`。
 - `*` 匹配一个路径段，`**` 匹配零个或多个路径段；字段名里的字面点写成 `\.`，反斜杠写成 `\\`，空字段名编码为 `\0`。根标量路径 `$` 与顶层字面字段 `"$"` 共享同一路径字符串，字面 `*`/`**` 字段名不能与通配符精确区分。
-- 对象值的 `Added`/`Removed`/`Changed` 会递归展开到子字段叶路径，每个叶路径独立应用策略；父路径 `Allow` 不能越过子路径更具体的 `Redact`/`Omit`。
+- 有效决定按命令行规则顺序计算：直接命中路径的规则生效；`--redact`/`--omit` 规则还会从匹配的父路径向下继承到所有后代。`--allow` 不自动继承：`--allow profile` 只允许 `profile` 本身，不会允许 `profile.*`；允许子树必须显式写 `--allow profile.**` 或具体叶路径。
+- 对象值的 `Added`/`Removed`/`Changed` 会递归展开到子字段叶路径后逐叶应用决定；父路径 `Allow` 仍不能越过子路径更具体的 `Redact`/`Omit`。例如 `--allow ** --redact profile` 会限制 `profile` 及全部后代；`--redact profile --allow profile.level` 只允许 `profile.level`、其余后代仍 `Redact`；`--omit profile --allow profile.level` 只保留 `profile.level`，其余后代连路径和值都不留；`--redact profile --allow **` 因后面的显式宽规则覆盖而允许后代，反向顺序 `--allow ** --redact profile` 则限制后代。
 - 示例：`--allow ** --redact profile.note` 会保留 `profile.level` 等允许字段，只把 `profile.note` 记为 `redacted`；`--allow ** --omit profile.note` 则连 `profile.note` 路径都不留；`--redact * --allow profile.level` 让 `profile.level` 覆盖默认脱敏。
 - 数组按整体原子值处理，数组内嵌对象的字段不是 FieldTrail 路径，不能按数组元素套用子路径规则；含敏感内容的数组请对数组路径整体 `Redact`/`Omit`。
 - 策略在构造事件和计算哈希前应用，未被规则允许的原值不会出现在 stdout、账本 JSONL 或报告中。`Redacted(path)` 仍会保留字段路径并暴露字段存在性；如需隐藏字段名，应使用 `--omit`；元数据仍始终保存。

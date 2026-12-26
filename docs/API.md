@@ -109,7 +109,7 @@ let matched = @fieldtrail.path_matches(pattern, path)
 
 - 嵌套对象递归比较，生成稳定的点路径；字段名里的 `.` 和 `\` 会被转义，空字段名编码为 `\0`；数组按整体比较，不按索引拆分。根标量使用 `$` 作为哨兵路径，顶层字面字段 `"$"` 与该哨兵共享同一路径字符串；字面 `*`/`**` 字段名不能与通配符模式精确区分，配置策略时应避免宽泛允许这些路径。
 - `raw_changes_for(Create, None, Some(value))` 遍历对象叶子为 `Added`；`Delete` 类似生成 `Removed`；`Update` 使用 `diff_values`；其他组合返回空数组。
-- `path_matches` 支持 `*`（一个路径段）与 `**`（零个或多个路径段）；非法或空路径/模式不匹配任何路径。
+- `path_matches` 支持 `*`（一个路径段）与 `**`（零个或多个路径段）；它是纯 glob 匹配，不包含 Policy 的父路径 `Redact`/`Omit` 继承语义（query 的 `--path` 也使用该纯 glob 语义）；非法或空路径/模式不匹配任何路径。
 
 ## 策略 Policy
 
@@ -149,12 +149,16 @@ let applied = policy.apply(changes)
 语义：
 
 - 没有任何规则匹配时默认 `Redact`（默认拒绝）。
-- 规则按声明/加入顺序匹配，后面的规则覆盖前面的规则。
+- 规则按声明/加入顺序计算有效决定，后面的适用规则覆盖前面的规则。
+- 直接命中路径的规则按类型生效；此外，`Redact`/`Omit` 规则若模式匹配路径的任一严格祖先，也会作为该路径的候选决定（向所有后代继承）。`Allow` 不继承：`profile Allow` 只允许精确路径 `profile`，不会自动允许 `profile.*`；要允许子树必须显式写 `profile.**` 或具体叶路径。
+- `Policy::decision_for(path)` 返回上述有效决定（含祖先限制继承）；`path_matches(pattern, path)` 仍是纯 glob 匹配，不包含 Policy 继承语义，query 的 `--path` 也继续使用纯 glob。
 - `Allow` 保留原值；`Redact` 只留下路径和 `"kind":"redacted"`；`Omit` 整条丢弃。
 - 脱敏发生在事件构造、哈希和序列化之前；已经 `Redacted` 的变化不会被后面的 `Allow` 恢复明文。
-- 包含非空对象的 `Added`/`Removed`/`Changed` 会在策略层递归展开到子字段叶路径（对象键按字典序），每个叶路径独立应用 `decision_for`；父路径规则不会替代子路径决策。例如 `** Allow` + `profile.note Redact` 会保留 `profile.level`、只把 `profile.note` 记为 `Redacted`；`Omit` 子路径不会出现在事件中。
+- 示例：`** Allow` + `profile Redact` 会限制 `profile` 及全部后代；`profile Redact` + `profile.level Allow` 只允许 `profile.level`，其余后代仍 `Redact`；`profile Omit` + `profile.level Allow` 只保留 `profile.level`，其余后代连路径都不留；`profile Redact` + `** Allow` 因后规则显式覆盖而允许后代（与 `** Allow` + `profile Redact` 顺序相反）。
+- 包含非空对象的 `Added`/`Removed`/`Changed` 会在策略层递归展开到子字段叶路径（对象键按字典序），每个叶路径调用 `decision_for`；父路径 `Allow` 仍不能越过子路径更具体的 `Redact`/`Omit`，而父路径 `Redact`/`Omit` 按继承语义限制所有后代。对象/空对象/数组/Null/标量的新增、删除和类型转换都遵循同一规则。
 - 对象与标量/数组/Null 之间的 Update 转换会拆成旧对象叶变化、新对象叶变化和一个父路径原子变化：旧对象侧为 `Changed(path, {}, newScalar)` 时，before 是空对象占位（表示已移除子字段之后的父容器），不会携带被脱敏的旧值。
 - 非空对象整体删除（Update 删除整个字段或 Delete 动作中的嵌套对象）在子叶变化之后追加无秘密的父容器移除标记：父路径 `Allow` 生成 `Removed(path, ObjVal({}))`，父路径 `Redact` 生成 `Redacted(path)`，父路径 `Omit` 不生成。标记不携带任何旧值或敏感明文，用于让 replay 区分“整个父字段被删除”与“父对象仍存在但子字段清空（合法空对象）”。
+- replay 将 `Removed(path, ObjVal({}))` 视为容器移除标记并清理该路径子树，而不是把剩余已知投影当作精确值比较；当策略中途改为 `Omit` 某些子字段、旧重放状态仍记得这些字段时，不会产生虚假的 `REMOVE_CONFLICT`，`has_issues()` 保持 `false`。`Omit` 仍不会在事件中留下被隐藏的路径或值。
 - 空对象和数组是原子值：路径规则作用于其自身路径；数组内部对象字段不是 FieldTrail 路径，不能按 `arr.*`/`arr.note` 拆分，含敏感数组请对数组路径整体 `Redact`/`Omit`。
 - **元数据永远不受 Policy 脱敏**：`actor`、`occurred_at`、`entity_type`、`entity_id`、`reason` 始终进入事件与哈希；`reason` 不得含密码、Token 或客户隐私。`Redacted(path)` 保留字段路径，会暴露字段存在性；需隐藏字段名应在写入前使用 `Omit`。
 - `apply_policy` 直接调用也会递归展开对象并保证子规则生效；输入中已为 `Redacted` 的变化不会被 `Allow` 恢复。
