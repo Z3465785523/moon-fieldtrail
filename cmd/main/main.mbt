@@ -614,6 +614,9 @@ fn print_record_help() -> Unit {
     "  --allow/--omit/--redact 按出现顺序追加，后规则覆盖前规则，默认 Redact。",
   )
   println(
+    "  Redact/Omit 从匹配的父路径继承到后代；Allow 只匹配精确路径（允许子树用 profile.**）。",
+  )
+  println(
     "  成功输出 OK seq=<n> hash=<hash> path=<ledger>；无变化输出 NOOP 且不改文件。",
   )
   println("")

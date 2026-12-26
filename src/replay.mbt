@@ -451,6 +451,18 @@ fn replay_apply_added(
 }
 
 ///|
+/// A container-removal marker is an empty-object `Removed` payload against
+/// known object state. When a policy changes and omits some children, those
+/// omitted children remain in replayed state while the marker still clears the
+/// whole subtree; do not report a false REMOVE_CONFLICT for that case.
+fn replay_is_container_removal(value : Value, current : Value) -> Bool {
+  match (value, current) {
+    (ObjVal(fields), ObjVal(_)) => fields.is_empty()
+    _ => false
+  }
+}
+
+///|
 fn replay_apply_removed(
   state : ReplayState,
   seq : Int32,
@@ -459,7 +471,7 @@ fn replay_apply_removed(
 ) -> Unit {
   match replay_known_value_at(state.known, state.known_objects, path) {
     Some(current) =>
-      if current != value {
+      if current != value && !replay_is_container_removal(value, current) {
         replay_add_issue(
           state,
           RemoveConflict,
@@ -560,30 +572,34 @@ fn replay_apply_change(
 }
 
 ///|
+fn replay_clear_known_map(known : Map[String, Value]) -> Unit {
+  let keys : Array[String] = []
+  for key, _ in known {
+    keys.push(key)
+  }
+  for key in keys {
+    known.remove(key)
+  }
+}
+
+///|
+fn replay_clear_unit_map(map : Map[String, Unit]) -> Unit {
+  let keys : Array[String] = []
+  for key, _ in map {
+    keys.push(key)
+  }
+  for key in keys {
+    map.remove(key)
+  }
+}
+
+///|
 /// Clear all current field state for a deleted entity. Historical issues are
 /// preserved; a deleted entity has no current known/unknown fields or objects.
 fn replay_clear_entity_state(state : ReplayState) -> Unit {
-  let known_keys : Array[String] = []
-  for key, _ in state.known {
-    known_keys.push(key)
-  }
-  for key in known_keys {
-    state.known.remove(key)
-  }
-  let object_keys : Array[String] = []
-  for key, _ in state.known_objects {
-    object_keys.push(key)
-  }
-  for key in object_keys {
-    state.known_objects.remove(key)
-  }
-  let unknown_keys : Array[String] = []
-  for key, _ in state.unknown {
-    unknown_keys.push(key)
-  }
-  for key in unknown_keys {
-    state.unknown.remove(key)
-  }
+  replay_clear_known_map(state.known)
+  replay_clear_unit_map(state.known_objects)
+  replay_clear_unit_map(state.unknown)
 }
 
 ///|

@@ -638,6 +638,59 @@ async fn run_checks(root : String, tmp_rel : String, tmp : String) -> Unit raise
   check(redact_only_text.contains("\"kind\":\"redacted\""), "parent redact create did not redact")
   ignore(expect_exit(root, "parent redact create verify", ["verify", parent_redact_only], 0, "OK records=1 head="))
 
+  // Policy switch Allow -> Omit: container marker must not report false conflicts
+  @fs.write_text(
+    tmp + "/switch_before.json",
+    "{\"profile\":{\"level\":1,\"note\":\"visiblenote\"}}",
+  )
+  @fs.write_text(tmp + "/switch_empty.json", "{}")
+  let switch_ledger = tmp_rel + "/switch.jsonl"
+  ignore(
+    expect_exit(
+      root,
+      "switch create",
+      [
+        "record", switch_ledger, "--action", "create",
+        "--after", tmp_rel + "/switch_before.json", "--allow", "**",
+        ..cli_meta("u-switch"),
+      ],
+      0,
+      "OK seq=1 hash=",
+    ),
+  )
+  ignore(
+    expect_exit(
+      root,
+      "switch update",
+      [
+        "record", switch_ledger, "--action", "update",
+        "--before", tmp_rel + "/switch_before.json",
+        "--after", tmp_rel + "/switch_empty.json",
+        "--allow", "**", "--omit", "profile.note",
+        ..cli_meta("u-switch"),
+      ],
+      0,
+      "OK seq=2 hash=",
+    ),
+  )
+  let switch_text = @fs.read_text(tmp + "/switch.jsonl")
+  let switch_lines = switch_text.split("\n").collect()
+  check(switch_lines.length() >= 3, "switch ledger should have two events")
+  check(!switch_lines[1].contains("profile.note"), "switch event leaked omitted note path")
+  check(!switch_lines[1].contains("visiblenote"), "switch event leaked omitted note value")
+  check(switch_lines[1].contains("\"path\":\"profile\""), "switch event missing marker")
+  ignore(expect_exit(root, "switch verify", ["verify", switch_ledger], 0, "OK records=2 head="))
+  let switch_replay = expect_exit(
+    root,
+    "switch replay",
+    ["replay", switch_ledger, "--entity-type", "User", "--entity-id", "u-switch"],
+    0,
+    "\"has_issues\":false",
+  )
+  check(!switch_replay.contains("\"has_conflicts\":true"), "switch replay reported conflict")
+  check(switch_replay.contains("\"unknown_paths\":[]"), "switch replay left unknown state")
+  check(!switch_replay.contains("visiblenote"), "switch replay leaked omitted value")
+
   // Empty-key policy path must not collapse into a top-level allowed field
   let empty_ledger = tmp_rel + "/empty_key.jsonl"
   ignore(
