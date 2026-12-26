@@ -106,7 +106,7 @@
 
 - `src/audit_boundary_test.mbt`：8 个确定性边界测试（空键路径编码与策略隔离、JSON 深度 512/513、路径注入性、多个 `**`、空键 diff/update/delete、Value/JSON 边界、规范事件逐字节前缀截断、深度错误传播）。
 - `src/audit_properties_test.mbt`：5 个确定性属性测试（含 1 个 oracle 自检测试）：
-  - 独立测试侧 oracle 重新实现路径编码、raw changes 与 `apply_policy`，对 140 个种子 × 3 种 action × 12 组策略逐项比较；
+  - 独立测试侧 oracle 重新实现路径编码、raw changes 与 `apply_policy`，对 140 个种子 × 3 种 action × 23 组策略逐项比较；
   - 100 个深度 4 随机 `Value` 的 `encode_json`/`parse_json` 往返与幂等；
   - 60 个种子 × 3 种 action 的随机脱敏哨兵检查（仅在策略明确允许的路径才允许出现哨兵值）；
   - 200 条确定性账本链（Create/Update/Delete、空键、转义键、特殊键、哨兵），覆盖逐条 verify、JSONL 往返、分页拼回、路径查询、replay 的 known/unknown/删除状态、锚定/扩展 `unanchored`、报告确定性与不泄漏、快照深拷贝隔离。
