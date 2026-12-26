@@ -470,6 +470,174 @@ async fn run_checks(root : String, tmp_rel : String, tmp : String) -> Unit raise
   check(!del_replay.contains("SECRET-"), "delete replay leaks note")
   ignore(expect_exit(root, "delete verify", ["verify", del_ledger], 0, "OK records=2 head="))
 
+  // Parent Redact/Omit inheritance through the real CLI
+  @fs.write_text(tmp + "/parent_before.json", "{\"id\":1}")
+  @fs.write_text(
+    tmp + "/parent_after.json",
+    "{\"id\":1,\"profile\":{\"level\":1,\"note\":\"PARENT-SECRET-NOTE\"}}",
+  )
+  @fs.write_text(
+    tmp + "/parent_after_id2.json",
+    "{\"id\":2,\"profile\":{\"level\":1,\"note\":\"PARENT-SECRET-NOTE\"}}",
+  )
+  @fs.write_text(
+    tmp + "/parent_profile_only.json",
+    "{\"profile\":{\"level\":1,\"note\":\"PARENT-SECRET-NOTE\"}}",
+  )
+  let parent_before = tmp_rel + "/parent_before.json"
+  let parent_after = tmp_rel + "/parent_after.json"
+  let parent_after_id2 = tmp_rel + "/parent_after_id2.json"
+  let parent_profile_only = tmp_rel + "/parent_profile_only.json"
+  let parent_omit = tmp_rel + "/parent_omit.jsonl"
+  ignore(
+    expect_exit(
+      root,
+      "parent omit create",
+      [
+        "record", parent_omit, "--action", "create", "--after", parent_before,
+        "--allow", "id", ..cli_meta("u-pomit"),
+      ],
+      0,
+      "OK seq=1 hash=",
+    ),
+  )
+  let omit_sha = file_sha(tmp + "/parent_omit.jsonl")
+  ignore(
+    expect_exit(
+      root,
+      "parent omit update",
+      [
+        "record", parent_omit, "--action", "update",
+        "--before", parent_before, "--after", parent_after,
+        "--allow", "id", "--omit", "profile", ..cli_meta("u-pomit"),
+      ],
+      0,
+      "NOOP",
+    ),
+  )
+  check(
+    file_sha(tmp + "/parent_omit.jsonl") == omit_sha,
+    "parent omit NOOP changed ledger",
+  )
+  let omit_text = @fs.read_text(tmp + "/parent_omit.jsonl")
+  check(!omit_text.contains("profile"), "parent omit leaked profile path")
+  check(!omit_text.contains("PARENT-SECRET-NOTE"), "parent omit leaked secret")
+  ignore(
+    expect_exit(
+      root,
+      "parent omit update id",
+      [
+        "record", parent_omit, "--action", "update",
+        "--before", parent_before, "--after", parent_after_id2,
+        "--allow", "id", "--omit", "profile", ..cli_meta("u-pomit"),
+      ],
+      0,
+      "OK seq=2 hash=",
+    ),
+  )
+  let omit_id_text = @fs.read_text(tmp + "/parent_omit.jsonl")
+  check(omit_id_text.contains("\"path\":\"id\""), "parent omit missing allowed id")
+  check(!omit_id_text.contains("profile"), "parent omit leaked profile on id update")
+  check(!omit_id_text.contains("PARENT-SECRET-NOTE"), "parent omit leaked secret on id update")
+  ignore(expect_exit(root, "parent omit verify", ["verify", parent_omit], 0, "OK records=2 head="))
+  let parent_omit_only = tmp_rel + "/parent_omit_only.jsonl"
+  ignore(
+    expect_exit(
+      root,
+      "parent omit create profile only",
+      [
+        "record", parent_omit_only, "--action", "create",
+        "--after", parent_profile_only, "--allow", "id", "--omit", "profile",
+        ..cli_meta("u-pomit-only"),
+      ],
+      0,
+      "NOOP",
+    ),
+  )
+  check(!@fs.exists(tmp + "/parent_omit_only.jsonl"), "parent omit profile-only created ledger")
+  let parent_redact = tmp_rel + "/parent_redact.jsonl"
+  ignore(
+    expect_exit(
+      root,
+      "parent redact create",
+      [
+        "record", parent_redact, "--action", "create", "--after", parent_before,
+        "--allow", "id", ..cli_meta("u-predact"),
+      ],
+      0,
+      "OK seq=1 hash=",
+    ),
+  )
+  ignore(
+    expect_exit(
+      root,
+      "parent redact update",
+      [
+        "record", parent_redact, "--action", "update",
+        "--before", parent_before, "--after", parent_after,
+        "--allow", "**", "--redact", "profile", ..cli_meta("u-predact"),
+      ],
+      0,
+      "OK seq=2 hash=",
+    ),
+  )
+  let redact_text = @fs.read_text(tmp + "/parent_redact.jsonl")
+  check(!redact_text.contains("PARENT-SECRET-NOTE"), "parent redact leaked secret")
+  check(
+    !redact_text.contains("\"path\":\"profile.level\",\"kind\":\"added\""),
+    "parent redact leaked added level path",
+  )
+  check(
+    !redact_text.contains("\"path\":\"profile.note\",\"kind\":\"added\""),
+    "parent redact leaked added note path",
+  )
+  check(
+    redact_text.contains("\"path\":\"profile.level\",\"kind\":\"redacted\""),
+    "parent redact missing redacted level path",
+  )
+  check(
+    redact_text.contains("\"path\":\"profile.note\",\"kind\":\"redacted\""),
+    "parent redact missing redacted note path",
+  )
+  ignore(expect_exit(root, "parent redact verify", ["verify", parent_redact], 0, "OK records=2 head="))
+  let redact_replay = expect_exit(
+    root,
+    "parent redact replay",
+    ["replay", parent_redact, "--entity-type", "User", "--entity-id", "u-predact"],
+    0,
+    "\"unknown_paths\":[\"profile.level\",\"profile.note\"]",
+  )
+  check(!redact_replay.contains("PARENT-SECRET-NOTE"), "parent redact replay leaked secret")
+  let redact_report = expect_exit(
+    root,
+    "parent redact report",
+    [
+      "report", parent_redact, "--entity-type", "User", "--entity-id", "u-predact",
+      "--format", "json",
+    ],
+    0,
+    "\"has_issues\":false",
+  )
+  check(!redact_report.contains("PARENT-SECRET-NOTE"), "parent redact report leaked secret")
+  let parent_redact_only = tmp_rel + "/parent_redact_only.jsonl"
+  ignore(
+    expect_exit(
+      root,
+      "parent redact create profile only",
+      [
+        "record", parent_redact_only, "--action", "create",
+        "--after", parent_profile_only, "--allow", "**", "--redact", "profile",
+        ..cli_meta("u-predact-only"),
+      ],
+      0,
+      "OK seq=1 hash=",
+    ),
+  )
+  let redact_only_text = @fs.read_text(tmp + "/parent_redact_only.jsonl")
+  check(!redact_only_text.contains("PARENT-SECRET-NOTE"), "parent redact create leaked secret")
+  check(redact_only_text.contains("\"kind\":\"redacted\""), "parent redact create did not redact")
+  ignore(expect_exit(root, "parent redact create verify", ["verify", parent_redact_only], 0, "OK records=1 head="))
+
   // Empty-key policy path must not collapse into a top-level allowed field
   let empty_ledger = tmp_rel + "/empty_key.jsonl"
   ignore(

@@ -64,7 +64,10 @@ pub fn Policy::with_rules(
 }
 
 ///|
-fn match_path_segments(path : Array[String], pattern : Array[String]) -> Bool {
+fn match_path_segment_flags(
+  path : Array[String],
+  pattern : Array[String],
+) -> (Bool, Bool) {
   let total = path.length() + 1
   let mut previous : Array[Bool] = []
   for _ in 0..<total {
@@ -97,7 +100,20 @@ fn match_path_segments(path : Array[String], pattern : Array[String]) -> Bool {
     }
     previous = next
   }
-  previous[path.length()]
+  let full = previous[path.length()]
+  let mut ancestor = false
+  for index in 1..<path.length() {
+    if previous[index] {
+      ancestor = true
+    }
+  }
+  (full, ancestor)
+}
+
+///|
+fn match_path_segments(path : Array[String], pattern : Array[String]) -> Bool {
+  let (full, _) = match_path_segment_flags(path, pattern)
+  full
 }
 
 ///|
@@ -112,13 +128,32 @@ pub fn path_matches(pattern : String, path : String) -> Bool {
 }
 
 ///|
-/// Decide what to do with a field path. Default is Redact. Later matching
-/// rules override earlier ones.
+/// Decide what to do with a field path. Default is Redact. Rules are evaluated
+/// in declaration order and later applicable rules override earlier ones.
+/// Redact and Omit apply both to a direct pattern match and to descendants of
+/// a matched path. Allow applies only to a direct match, never automatically
+/// to descendants (use `profile.**` or explicit leaf paths to allow a subtree).
 pub fn Policy::decision_for(self : Policy, path : String) -> PolicyRule {
   let mut decision = Redact
+  let path_parts = match split_path(path) {
+    Some(parts) => parts
+    None => return decision
+  }
   for entry in self.rules {
-    if path_matches(entry.0, path) {
-      decision = entry.1
+    match split_path(entry.0) {
+      None => ()
+      Some(pattern_parts) => {
+        let (full, ancestor) = match_path_segment_flags(
+          path_parts, pattern_parts,
+        )
+        let inherited = match entry.1 {
+          Allow => false
+          Redact | Omit => ancestor
+        }
+        if full || inherited {
+          decision = entry.1
+        }
+      }
     }
   }
   decision
