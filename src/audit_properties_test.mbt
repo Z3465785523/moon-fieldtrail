@@ -42,11 +42,58 @@ fn ap_is_nonempty_object(value : @src.Value) -> Bool {
 }
 
 ///|
+/// Independent oracle helper: return every strict encoded ancestor path of
+/// `path` without using the production path parser. Escaped dots/backslashes
+/// stay inside one segment; unescaped dots separate segments.
+fn ap_ancestors(path : String) -> Array[String] {
+  let out : Array[String] = []
+  let chars : Array[Char] = path.iter().collect()
+  let mut current = ""
+  let mut i = 0
+  while i < chars.length() {
+    let c = chars[i]
+    if c == '\\' {
+      current = current + c.to_string()
+      if i + 1 < chars.length() {
+        current = current + chars[i + 1].to_string()
+        i += 2
+      } else {
+        i += 1
+      }
+    } else if c == '.' {
+      out.push(current)
+      current = current + "."
+      i += 1
+    } else {
+      current = current + c.to_string()
+      i += 1
+    }
+  }
+  out
+}
+
+///|
+/// Independent Policy decision oracle for the inherited-restriction contract:
+/// direct matches apply for every rule; Redact/Omit additionally apply when
+/// the pattern matches any strict ancestor of `path`; Allow never inherits;
+/// later applicable rules override earlier ones.
 fn ap_decision(policy : @src.Policy, path : String) -> @src.PolicyRule {
+  let ancestors = ap_ancestors(path)
   let mut decision = @src.Redact
   for entry in policy.rules {
-    if @src.path_matches(entry.0, path) {
-      decision = entry.1
+    let pattern = entry.0
+    let rule = entry.1
+    let direct = @src.path_matches(pattern, path)
+    let mut inherited = false
+    if !direct && rule != @src.Allow {
+      for ancestor in ancestors {
+        if @src.path_matches(pattern, ancestor) {
+          inherited = true
+        }
+      }
+    }
+    if direct || inherited {
+      decision = rule
     }
   }
   decision
@@ -377,14 +424,47 @@ fn ap_gen_value(seed : Int32, depth : Int32) -> @src.Value {
         audit_object([
           ("", ap_gen_value(seed + 1, next)),
           ("a.b", ap_gen_value(seed + 2, next)),
+          (
+            "profile",
+            audit_object([
+              ("level", @src.IntVal((seed % 5).to_int64())),
+              ("note", @src.StrVal("SECRET-GEN-" + seed.to_string())),
+              (
+                "contact",
+                audit_object([
+                  ("phone", @src.StrVal("phone-" + seed.to_string())),
+                  ("public", @src.StrVal("public-" + seed.to_string())),
+                ]),
+              ),
+            ]),
+          ),
           ("secret", @src.StrVal("SECRET-GEN-" + seed.to_string())),
           ("public", ap_gen_value(seed + 4, next)),
         ])
       3 =>
         audit_object([
-          ("profile", ap_gen_value(seed + 5, next)),
+          (
+            "profile",
+            audit_object([
+              ("level", @src.IntVal((seed % 7).to_int64())),
+              ("note", @src.StrVal("PROFILE-SECRET-GEN-" + seed.to_string())),
+              (
+                "contact",
+                audit_object([
+                  ("phone", @src.StrVal("phone-" + seed.to_string())),
+                  ("public", @src.StrVal("public-" + seed.to_string())),
+                ]),
+              ),
+            ]),
+          ),
           ("secret", @src.StrVal("SECRET-GEN-" + seed.to_string())),
-          ("", @src.ObjVal({ "keep": ap_gen_value(seed + 7, next) })),
+          (
+            "",
+            audit_object([
+              ("keep", ap_gen_value(seed + 7, next)),
+              ("secret", @src.StrVal("EMPTY-SECRET-GEN-" + seed.to_string())),
+            ]),
+          ),
         ])
       4 =>
         audit_object([
@@ -449,6 +529,41 @@ fn ap_policies() -> Array[@src.Policy] {
     .with_rule("**", @src.Allow)
     .with_rule("nested.**", @src.Redact)
     .with_rule("nested.public", @src.Allow),
+    @src.Policy::new()
+    .with_rule("**", @src.Allow)
+    .with_rule("profile", @src.Redact),
+    @src.Policy::new()
+    .with_rule("**", @src.Allow)
+    .with_rule("profile", @src.Omit),
+    @src.Policy::new()
+    .with_rule("profile", @src.Redact)
+    .with_rule("profile.level", @src.Allow),
+    @src.Policy::new()
+    .with_rule("profile", @src.Omit)
+    .with_rule("profile.level", @src.Allow),
+    @src.Policy::new().with_rule("profile", @src.Allow),
+    @src.Policy::new()
+    .with_rule("profile", @src.Redact)
+    .with_rule("**", @src.Allow),
+    @src.Policy::new()
+    .with_rule("profile", @src.Omit)
+    .with_rule("**", @src.Allow),
+    @src.Policy::new()
+    .with_rule("**", @src.Allow)
+    .with_rule("profile.*", @src.Redact),
+    @src.Policy::new()
+    .with_rule("**", @src.Allow)
+    .with_rule("profile.*", @src.Redact)
+    .with_rule("profile.contact.phone", @src.Allow),
+    @src.Policy::new()
+    .with_rule("**", @src.Allow)
+    .with_rule("profile.**", @src.Omit)
+    .with_rule("profile.level", @src.Allow),
+    @src.Policy::new().with_rule("profile.**", @src.Allow),
+    @src.Policy::new()
+    .with_rule("**", @src.Allow)
+    .with_rule("profile.contact.phone", @src.Allow)
+    .with_rule("profile", @src.Redact),
   ]
 }
 
@@ -485,6 +600,68 @@ fn ap_chain_value(entity : Int32, stage : Int32, secret : String) -> @src.Value 
       ]),
     ),
   ])
+}
+
+///|
+test "audit property: oracle tracks inherited Redact/Omit and non-inherited Allow" {
+  let allow_then_parent_redact = @src.Policy::new()
+    .with_rule("**", @src.Allow)
+    .with_rule("profile", @src.Redact)
+  assert_eq(ap_decision(allow_then_parent_redact, "profile.note"), @src.Redact)
+  assert_eq(
+    ap_decision(allow_then_parent_redact, "profile.contact.phone"),
+    @src.Redact,
+  )
+  assert_eq(ap_decision(allow_then_parent_redact, "public"), @src.Allow)
+  let allow_then_parent_omit = @src.Policy::new()
+    .with_rule("**", @src.Allow)
+    .with_rule("profile", @src.Omit)
+  assert_eq(ap_decision(allow_then_parent_omit, "profile.note.deep"), @src.Omit)
+  assert_eq(ap_decision(allow_then_parent_omit, "profile2"), @src.Allow)
+  let allow_then_child_redact = @src.Policy::new()
+    .with_rule("**", @src.Allow)
+    .with_rule("profile.note", @src.Redact)
+  assert_eq(ap_decision(allow_then_child_redact, "profile.level"), @src.Allow)
+  assert_eq(
+    ap_decision(allow_then_child_redact, "profile.note.deep"),
+    @src.Redact,
+  )
+  let allow_parent_only = @src.Policy::new().with_rule("profile", @src.Allow)
+  assert_eq(ap_decision(allow_parent_only, "profile"), @src.Allow)
+  assert_eq(ap_decision(allow_parent_only, "profile.note"), @src.Redact)
+  assert_eq(ap_decision(allow_parent_only, "profile.note.deep"), @src.Redact)
+  let wildcard_parent_redact = @src.Policy::new()
+    .with_rule("**", @src.Allow)
+    .with_rule("profile.*", @src.Redact)
+  assert_eq(
+    ap_decision(wildcard_parent_redact, "profile.contact.phone"),
+    @src.Redact,
+  )
+  assert_eq(ap_decision(wildcard_parent_redact, "profile2.public"), @src.Allow)
+  let omit_parent_child_allow = @src.Policy::new()
+    .with_rule("profile", @src.Omit)
+    .with_rule("profile.level", @src.Allow)
+  assert_eq(ap_decision(omit_parent_child_allow, "profile.level"), @src.Allow)
+  assert_eq(
+    ap_decision(omit_parent_child_allow, "profile.level.deep"),
+    @src.Omit,
+  )
+  assert_eq(ap_decision(omit_parent_child_allow, "profile.note"), @src.Omit)
+  let redact_parent_then_broad_allow = @src.Policy::new()
+    .with_rule("profile", @src.Redact)
+    .with_rule("**", @src.Allow)
+  assert_eq(
+    ap_decision(redact_parent_then_broad_allow, "profile.note"),
+    @src.Allow,
+  )
+  let child_allow_then_parent_redact = @src.Policy::new()
+    .with_rule("**", @src.Allow)
+    .with_rule("profile.contact.phone", @src.Allow)
+    .with_rule("profile", @src.Redact)
+  assert_eq(
+    ap_decision(child_allow_then_parent_redact, "profile.contact.phone"),
+    @src.Redact,
+  )
 }
 
 ///|
