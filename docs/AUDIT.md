@@ -54,7 +54,7 @@
 | 检查点/锚定 | `checkpoint.mbt` | `checkpoint_test`、`file_store_test` | CLI 锚定/扩展 unanchored/rollback、路径别名/非检查点目标拒绝、缺失/坏格式、深度错误传播 | 未发现新缺陷 | 通过 |
 | 报告/隐私 | `report.mbt` | `report_test`、`redaction_security_test`、`integration_properties_test` | 200 条链账本/实体 Markdown 与 JSON 确定性、哨兵不泄漏 | 未发现新缺陷 | 通过 |
 | CLI 入口 | `cmd/main/main.mbt` | 间接由库测试和文档示例覆盖 | `scripts/cli_blackbox.mbtx` 真实子进程黑盒，Linux CI job 通过 `moon run` 执行 | 未发现新缺陷；AUD-01/AUD-02/AUD-04/AUD-05 经真实 CLI 复现与验证 | 通过 |
-| 配置/CI/文档 | 所有清单文件、YAML、hooks、文档、LICENSE | 无独立测试 | 与代码逐项核对计数、阈值、边界与链接；hook 升级 `--deny-warn`、CI 增加 Linux CLI 黑盒步骤 | 已同步继承语义、Omit marker、统计与残余风险 | 通过 |
+| 配置/CI/文档 | 所有清单文件、YAML、hooks、文档、LICENSE | 无独立测试 | 与代码逐项核对计数、阈值、边界与链接；hook 升级 `--deny-warn`、CI 增加 Linux CLI 黑盒步骤与显式 `moon build --release`、工具链同步为 `1.0.0-rc3+59b6157b9` | 已同步继承语义、Omit marker、统计、rc3 工具链与残余风险 | 通过 |
 
 ## 问题详情与修复
 
@@ -117,9 +117,11 @@
 
 ## 本地验证与规模
 
-- `moon info`：exit 0（未产生公共接口变化）。
+- 固定工具链：`.moonbit-toolchain` 为 `1.0.0-rc3+59b6157b9`（`moonc v1.0.0-rc3+59b6157b9 (2026-12-22)`、`moonrun 0.1.20261218`）。
+- `moon info`：exit 0；rc3 下仅将生成接口文件头更新为 `// Generated file, DON'T EDIT IT`，未产生公共接口变化。
 - `moon fmt`：exit 0；`git diff --check`：exit 0。
 - `moon check --deny-warn`：exit 0。
+- `moon build --release`：exit 0。
 - `moon test`：`Total tests: 239, passed: 239, failed: 0.`
 - `moon test --target all`：wasm 239/239、native 239/239，wasm-gc/js 0 tests（无测试入口），exit 0。
 - `moon test --target all --release`：wasm 239/239、native 239/239，wasm-gc/js 0 tests，exit 0。
@@ -135,7 +137,7 @@
 4. **隐私与元数据**：`actor`/`occurred_at`/`entity_type`/`entity_id`/`reason` 不受 Policy 脱敏；`reason` 是自由文本，绝不能写入秘密；`Redacted(path)` 保留字段路径，暴露字段存在性；数组是原子值，数组内对象的字段不会按子路径规则处理。
 5. **锚定与信任**：哈希链不能单独证明尾部未截断或整链未重写；本地检查点可被同时替换，必须放到外部可信位置；没有数字签名、身份认证、登录、数据库或分布式共识。
 6. **校验/兼容细节**：低层 `Ledger::append`/`append_redacted`/`append_to_file` 不校验元数据非空和 action 形状（兼容行为）；事件解码器接受非空但语法上不规范的路径字符串，策略匹配按 fail-closed 不匹配；`parse_json` 对非法 UTF-8 文件内容未单独做专门模糊测试（按文档要求 UTF-8 输入）；第三方依赖源码未审计。
-7. **验证范围**：本地固定工具链下 wasm/native 通过；`llvm` 为固定工具链不构建的实验后端，`js`/`wasm-gc` 不在 `supported_targets`；macOS/Windows CI 结果以推送后的 GitHub Actions 实际运行状态为准；CLI 黑盒脚本已通过 `moon run scripts/cli_blackbox.mbtx` 纳入 Linux CI job，但 macOS/Windows job 仍只运行标准 `moon check/fmt/test` 步骤，且该脚本不计入 `moon test` 的 239 个测试；确定性属性测试是固定种子与有限生成器，不等同于穷尽式模糊/形式化验证。
+7. **验证范围**：本地固定工具链（`1.0.0-rc3+59b6157b9`）下 wasm/native 通过；`llvm` 为固定工具链不构建的实验后端，`js`/`wasm-gc` 不在 `supported_targets`；CI 三系统运行 `moon check`、`moon build --release`、`moon fmt` 与 `moon test`，macOS/Windows 结果以推送后的 GitHub Actions 实际运行状态为准；CLI 黑盒脚本已通过 `moon run scripts/cli_blackbox.mbtx` 纳入 Linux CI job，但 macOS/Windows job 仍只运行标准 `moon check/build/fmt/test` 步骤，且该脚本不计入 `moon test` 的 239 个测试；确定性属性测试是固定种子与有限生成器，不等同于穷尽式模糊/形式化验证。
 8. **策略语义边界**：`Omit` 不保留路径/值，策略中途改为 `Omit` 时 replay 以容器移除 marker 清理子树，不保留被省略子路径旧已知值；父 `Redact`/`Omit` 继承、`Allow` 精确匹配和声明顺序覆盖是当前公开契约，`path_matches` 纯 glob 语义保持不变。
 
 ## 结论

@@ -1,5 +1,14 @@
 # 变更记录
 
+## v0.1 开发期间：工具链升级到 MoonBit 1.0.0-rc3
+
+**状态说明**：这是 `0.1.0` 开发期间的发布准备变更，不改变审计语义或公开 API；本文不声称 mooncakes.io 已发布或给出发布日期，实际发布记录将在完成后补充。
+
+- `.moonbit-toolchain` 从 `1.0.0-rc2+ca74ebe6d` 升级为 `1.0.0-rc3+59b6157b9`，满足 `moonc >= 1.0.0-rc3` 要求（实际 `moonc v1.0.0-rc3+59b6157b9 (2026-12-22)`、`moonrun 0.1.20261218`）。
+- 使用 rc3 重新运行 `moon info`，生成接口文件头由 ``// Generated using `moon info`, DON'T EDIT IT`` 更新为 `// Generated file, DON'T EDIT IT`；公开 API 无变化。
+- rc3 下 `moon test` 仍为 `Total tests: 239, passed: 239, failed: 0.`；`moon check --deny-warn`、`moon build --release` 与 CLI 黑盒均通过。
+- README 补充从源码安装步骤与可复现最小示例；CI 增加显式 `moon build --release` 步骤。
+
 ## v0.1 开发期间：Policy 父路径继承语义安全修正
 
 **状态说明**：这是 `0.1.0` 开发期间的安全语义修正。当前仓库没有已发布的稳定版本，也没有提供外部升级 API 或自动迁移服务；本文不声称具体发布日期或发布的版本号。

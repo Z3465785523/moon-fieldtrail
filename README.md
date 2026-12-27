@@ -16,12 +16,28 @@
 - **显式未知的状态重建**：`replay` 只重建可确定字段，脱敏路径进入 `unknown_paths`，从不猜测原值；冲突与缺失单独报告。
 - **外部锚点检测截断与回滚**：轻量检查点只保存元数据，可检测尾部截断（`ROLLBACK`）和分叉/整链改写（`ANCHOR_MISMATCH`）。
 
-## 快速开始
+## 安装
 
-前置条件：MoonBit 工具链（仓库 `.moonbit-toolchain` 固定 `1.0.0-rc2+ca74ebe6d`，支持目标 `wasm`/`native`/`llvm`）、Git、终端。
+环境要求：MoonBit 工具链 `moonc >= 1.0.0-rc3`（仓库 `.moonbit-toolchain` 固定 `1.0.0-rc3+59b6157b9`）、Git、终端；安装指引见 [MoonBit 下载页](https://www.moonbitlang.com/download)。
+
+从源码获取并验证（当前可用安装方式）：
 
 ```powershell
-moon version
+git clone https://github.com/Z3465785523/moon-fieldtrail.git
+cd moon-fieldtrail
+moon version --all
+moon update
+moon test
+```
+
+模块名为 `Z3465785523/fieldtrail`，版本 `0.1.0`；mooncakes.io 发布完成后可用 `moon add Z3465785523/fieldtrail@0.1.0` 安装，并在 `moon.pkg` 中导入 `"Z3465785523/fieldtrail/src" @fieldtrail`。
+
+## 快速开始
+
+前置条件：MoonBit 工具链 `moonc >= 1.0.0-rc3`（仓库 `.moonbit-toolchain` 固定 `1.0.0-rc3+59b6157b9`，支持目标 `wasm`/`native`/`llvm`）、Git、终端。
+
+```powershell
+moon version --all
 moon test
 moon run cmd/main
 moon run cmd/main -- help
@@ -75,8 +91,12 @@ DETECTED code=HASH_MISMATCH seq=1
 let ledger = @fieldtrail.Ledger::new()
 let policy = @fieldtrail.Policy::new()
   .with_rule("email", @fieldtrail.Allow)
-let before = @fieldtrail.parse_json(before_json).unwrap()
-let after = @fieldtrail.parse_json(after_json).unwrap()
+let before = @fieldtrail.parse_json(
+  "{\"email\":\"old@example.com\",\"phone\":\"13800138000\"}",
+).unwrap()
+let after = @fieldtrail.parse_json(
+  "{\"email\":\"new@example.com\",\"phone\":\"13900139000\"}",
+).unwrap()
 let meta = @fieldtrail.AuditMeta::{
   occurred_at: "2026-12-22T10:00:00Z",
   actor: "cs:li",

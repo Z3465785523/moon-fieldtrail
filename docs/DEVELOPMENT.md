@@ -18,6 +18,7 @@
 - 版本：`0.1.0`（v0.1 可运行实现）
 - 分支：`main`
 - 当前测试数：`Total tests: 239, passed: 239, failed: 0.`
+- 固定工具链：`.moonbit-toolchain` 为 `1.0.0-rc3+59b6157b9`（`moonc v1.0.0-rc3+59b6157b9`、`moonrun 0.1.20261218`）
 - 支持目标：`wasm`、`native`、`llvm`（模块声明 `supported_targets = "+wasm+native+llvm"`）
 - 生产代码规模（保守口径）：raw 5632 行，非空 5373 行，非空非注释 4819 行
 - 许可证：Apache-2.0
@@ -116,14 +117,15 @@ CI workflow：`.github/workflows/stable_check.yml`，在 `ubuntu-latest`、`maco
 2. `moon version --all`
 3. `moon update`
 4. `moon check --deny-warn`
-5. `moon fmt` + `git diff --exit-code`
-6. `moon test --target all`
-7. `moon test --target all --release`
-8. `moon run scripts/cli_blackbox.mbtx`（Linux job；macOS/Windows 仍运行 1–7 步标准检查）
+5. `moon build --release`
+6. `moon fmt` + `git diff --exit-code`
+7. `moon test --target all`
+8. `moon test --target all --release`
+9. `moon run scripts/cli_blackbox.mbtx`（Linux job；macOS/Windows 仍运行 1–8 步标准检查）
 
 工具链固定：
 
-- `.moonbit-toolchain` 固定 `1.0.0-rc2+ca74ebe6d`（对应 `moon 0.1.20261207` / `moonc v1.0.0-rc2+ca74ebe6d`）。
+- `.moonbit-toolchain` 固定 `1.0.0-rc3+59b6157b9`（对应官方 rc3 工具链 `moon 0.1.20261218` / `moonc v1.0.0-rc3+59b6157b9 (2026-12-22)` / `moonrun 0.1.20261218`）。此前固定 `1.0.0-rc2+ca74ebe6d`；升级后 `moon info` 仅更新生成接口文件头，公开 API 无变化。
 - 原因：`moonbit-community/setup-moonbit` 的 `version` 输入只接受 `latest`/`nightly`/`pre-release`；使用 `latest` 可能拉到更新编译器并改写 `pkg.generated.mbti` 头部，导致 `moon fmt` 后 `git diff --exit-code` 失败。因此 workflow 使用官方安装脚本并显式传入 `.moonbit-toolchain` 的完整版本号。
 - 升级工具链时需同步运行 `moon info` / `moon fmt` 并提交生成接口的真实格式变化。
 
@@ -140,6 +142,7 @@ CI workflow：`.github/workflows/stable_check.yml`，在 `ubuntu-latest`、`maco
 moon version
 moon test
 moon check --deny-warn
+moon build --release
 moon run cmd/main
 moon run cmd/main -- help
 moon run cmd/main -- record --help
