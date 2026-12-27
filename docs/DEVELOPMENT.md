@@ -16,6 +16,7 @@
 ## 当前基线
 
 - 版本：`0.1.0`（v0.1 可运行实现）
+- 发布：mooncakes.io [Z3465785523/fieldtrail@0.1.0](https://mooncakes.io/docs/Z3465785523/fieldtrail)，2026-12-27 发布
 - 分支：`main`
 - 当前测试数：`Total tests: 239, passed: 239, failed: 0.`
 - 固定工具链：`.moonbit-toolchain` 为 `1.0.0-rc3+59b6157b9`（`moonc v1.0.0-rc3+59b6157b9`、`moonrun 0.1.20261218`）
@@ -45,6 +46,7 @@
 | 重放语义修复 | 为整对象删除追加无秘密父容器标记；replay 清理容器子树与 Delete 当前状态；区分真实空对象与已删除父对象；新增 7 个容器删除/空对象对照回归测试 | `331073d` `fix(policy): preserve container removal semantics during replay` |
 | 独立审计（本轮） | 修复空字段名路径碰撞、JSON 嵌套深度上限 512（拒绝病态输入）、多个 `**` 通配符指数级回溯；新增 12 个确定性边界/属性测试、200 条链测试和真实 CLI 黑盒脚本；补充审计报告与残余风险文档 | `4400eae`、`12a8e95`、`0aecd93`、`f98ae54`（审计报告见 [AUDIT.md](AUDIT.md)） |
 | 外部评审 P0/P1 | 修复父路径 `Redact`/`Omit` 继承语义（`Allow` 不继承、声明顺序覆盖、`decision_for` 生效）；修复策略切换为 `Omit` 时容器移除 marker 的虚假 `REMOVE_CONFLICT`；新增 14 个回归测试（含属性 oracle 自检）与 CLI 黑盒父策略/切换场景；CLI 黑盒纳入 Linux CI；githook 使用 `--deny-warn`；replay 清空逻辑去重 | `5c8fe72`、`ba961fe`（`fix(policy): inherit Redact/Omit...`、`fix(replay): treat container removal...`） |
+| 发布准备与发布 | 工具链升级到 `1.0.0-rc3`，README 补充安装说明，CI 增加显式 `moon build --release`，发布 `0.1.0` 到 mooncakes.io | `7ebbc7c`、`6b7ed2d`；`moon view`/`--versions`/`search`、文档页面与临时 `moon add` 实测通过（发布 2026-12-27） |
 
 关键决策：
 
@@ -122,6 +124,8 @@ CI workflow：`.github/workflows/stable_check.yml`，在 `ubuntu-latest`、`maco
 7. `moon test --target all`
 8. `moon test --target all --release`
 9. `moon run scripts/cli_blackbox.mbtx`（Linux job；macOS/Windows 仍运行 1–8 步标准检查）
+
+2026-12-27 推送后 Ubuntu、macOS、Windows 三系统 CI 全部成功，日志均确认 `moonc v1.0.0-rc3+59b6157b9 (2026-12-22)`，新增 `moon build --release` 与 Linux CLI 黑盒步骤通过。
 
 工具链固定：
 

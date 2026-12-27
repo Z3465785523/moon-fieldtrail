@@ -4,6 +4,7 @@
 
 [![check](https://github.com/Z3465785523/moon-fieldtrail/actions/workflows/stable_check.yml/badge.svg)](https://github.com/Z3465785523/moon-fieldtrail/actions/workflows/stable_check.yml)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+[![mooncakes.io](https://img.shields.io/badge/mooncakes.io-0.1.0-blue)](https://mooncakes.io/docs/Z3465785523/fieldtrail)
 
 `v0.1` 可运行实现：提供默认脱敏审计事件、SHA-256 哈希链、JSONL 账本文件以及 verify/query/replay/checkpoint/report/record 工作流。文件存储为单写者模型，适合小/中型账本，安全边界与限制见下文。
 
@@ -20,7 +21,7 @@
 
 环境要求：MoonBit 工具链 `moonc >= 1.0.0-rc3`（仓库 `.moonbit-toolchain` 固定 `1.0.0-rc3+59b6157b9`）、Git、终端；安装指引见 [MoonBit 下载页](https://www.moonbitlang.com/download)。
 
-从源码获取并验证（当前可用安装方式）：
+从源码获取并验证：
 
 ```powershell
 git clone https://github.com/Z3465785523/moon-fieldtrail.git
@@ -30,7 +31,13 @@ moon update
 moon test
 ```
 
-模块名为 `Z3465785523/fieldtrail`，版本 `0.1.0`；mooncakes.io 发布完成后可用 `moon add Z3465785523/fieldtrail@0.1.0` 安装，并在 `moon.pkg` 中导入 `"Z3465785523/fieldtrail/src" @fieldtrail`。
+已发布到 mooncakes.io：[Z3465785523/fieldtrail@0.1.0](https://mooncakes.io/docs/Z3465785523/fieldtrail)。
+
+```powershell
+moon add Z3465785523/fieldtrail@0.1.0
+```
+
+安装后在 `moon.pkg` 中导入 `"Z3465785523/fieldtrail/src" @fieldtrail`。
 
 ## 快速开始
 
@@ -148,7 +155,7 @@ docs/      分层文档：CLI、API、设计、开发与维护
 | [docs/DESIGN.md](docs/DESIGN.md) | 分层架构、数据流、规范事件/哈希格式、脱敏、原子写入与检查点威胁边界 |
 | [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) | 开发阶段与关键提交、AI 辅助与验收方式、复核修复、测试/CI、工具链与规模统计口径 |
 | [docs/AUDIT.md](docs/AUDIT.md) | 独立审计范围、已读文件、风险矩阵、问题复现与修复、回归测试、残余风险与结论 |
-| [CHANGELOG.md](CHANGELOG.md) | v0.1 开发期间 Policy 父路径继承语义变更、示例与调用方检查建议 |
+| [CHANGELOG.md](CHANGELOG.md) | v0.1.0 mooncakes.io 发布记录、工具链升级与 Policy 父路径继承语义变更说明 |
 | [docs/README.md](docs/README.md) | 文档导航索引 |
 
 ## 许可证与依赖

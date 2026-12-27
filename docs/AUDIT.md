@@ -127,6 +127,7 @@
 - `moon test --target all --release`：wasm 239/239、native 239/239，wasm-gc/js 0 tests，exit 0。
 - `moon run cmd/main`（demo）、`moon run cmd/main -- help`、`moon run cmd/main -- record --help`：退出码 0，输出与文档一致（由 CLI 黑盒脚本逐项断言）。
 - 真实 CLI 黑盒：`moon run scripts/cli_blackbox.mbtx` 输出 `CLI black-box audit: ALL CHECKS PASSED`（含父 Omit/Redact、策略切换 marker、父级 SHA-256 不变与无 `.tmp` 检查）。
+- mooncakes.io 发布后实测（2026-12-27）：`moon view Z3465785523/fieldtrail` 返回 `0.1.0`；`moon view Z3465785523/fieldtrail --versions` 显示 `0.1.0`；`moon search fieldtrail` 返回该模块；文档页面 `https://mooncakes.io/docs/Z3465785523/fieldtrail` 渲染 README 内容；临时模块中 `moon add Z3465785523/fieldtrail@0.1.0`、`moon check --deny-warn` 与 `moon run main` 均通过（输出 `OK records=1`）。
 - 生产代码规模（与 `docs/DEVELOPMENT.md` 同口径）：`raw=5632`、`non_empty=5373`、`non_empty_non_comment=4819`。
 
 ## 残余风险与未验证边界
@@ -137,7 +138,7 @@
 4. **隐私与元数据**：`actor`/`occurred_at`/`entity_type`/`entity_id`/`reason` 不受 Policy 脱敏；`reason` 是自由文本，绝不能写入秘密；`Redacted(path)` 保留字段路径，暴露字段存在性；数组是原子值，数组内对象的字段不会按子路径规则处理。
 5. **锚定与信任**：哈希链不能单独证明尾部未截断或整链未重写；本地检查点可被同时替换，必须放到外部可信位置；没有数字签名、身份认证、登录、数据库或分布式共识。
 6. **校验/兼容细节**：低层 `Ledger::append`/`append_redacted`/`append_to_file` 不校验元数据非空和 action 形状（兼容行为）；事件解码器接受非空但语法上不规范的路径字符串，策略匹配按 fail-closed 不匹配；`parse_json` 对非法 UTF-8 文件内容未单独做专门模糊测试（按文档要求 UTF-8 输入）；第三方依赖源码未审计。
-7. **验证范围**：本地固定工具链（`1.0.0-rc3+59b6157b9`）下 wasm/native 通过；`llvm` 为固定工具链不构建的实验后端，`js`/`wasm-gc` 不在 `supported_targets`；CI 三系统运行 `moon check`、`moon build --release`、`moon fmt` 与 `moon test`，macOS/Windows 结果以推送后的 GitHub Actions 实际运行状态为准；CLI 黑盒脚本已通过 `moon run scripts/cli_blackbox.mbtx` 纳入 Linux CI job，但 macOS/Windows job 仍只运行标准 `moon check/build/fmt/test` 步骤，且该脚本不计入 `moon test` 的 239 个测试；确定性属性测试是固定种子与有限生成器，不等同于穷尽式模糊/形式化验证。
+7. **验证范围**：本地固定工具链（`1.0.0-rc3+59b6157b9`）下 wasm/native 通过；`llvm` 为固定工具链不构建的实验后端，`js`/`wasm-gc` 不在 `supported_targets`；CI 三系统运行 `moon check`、`moon build --release`、`moon fmt` 与 `moon test`，2026-12-27 发布准备提交推送后 Ubuntu/macOS/Windows 三系统实际运行全部成功（日志确认 `moonc v1.0.0-rc3+59b6157b9`）；CLI 黑盒脚本已通过 `moon run scripts/cli_blackbox.mbtx` 纳入 Linux CI job，但 macOS/Windows job 仍只运行标准 `moon check/build/fmt/test` 步骤，且该脚本不计入 `moon test` 的 239 个测试；确定性属性测试是固定种子与有限生成器，不等同于穷尽式模糊/形式化验证。
 8. **策略语义边界**：`Omit` 不保留路径/值，策略中途改为 `Omit` 时 replay 以容器移除 marker 清理子树，不保留被省略子路径旧已知值；父 `Redact`/`Omit` 继承、`Allow` 精确匹配和声明顺序覆盖是当前公开契约，`path_matches` 纯 glob 语义保持不变。
 
 ## 结论
