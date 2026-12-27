@@ -117,6 +117,7 @@ match ledger.verify() {
   Ok(summary) => println("OK records=\{summary.records}")
   Err(error) => println("ERROR \{error.code} seq=\{error.seq}")
 }
+println("Event hash: \{event.hash}")
 ```
 
 完整可运行示例见 `cmd/main/main.mbt`，库 API 说明见 [docs/API.md](docs/API.md)。
